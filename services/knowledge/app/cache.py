@@ -59,6 +59,15 @@ def _failed(operation: str, error: Exception) -> None:
     _unavailable_until = time.monotonic() + RETRY_AFTER_SECONDS
 
 
+def enabled() -> bool:
+    """Whether to use the cache now: one is configured and it has not just failed.
+
+    Callers check this before preparing a key, so an unconfigured or failing cache costs
+    nothing, not even the index version read.
+    """
+    return _get_client() is not None
+
+
 def ttl_seconds() -> int:
     """How long an entry lives: KNOWLEDGE_CACHE_TTL_SECONDS, or the default if unset or invalid."""
     raw = os.getenv("KNOWLEDGE_CACHE_TTL_SECONDS", "")
