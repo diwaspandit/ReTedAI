@@ -143,8 +143,12 @@ services:
       KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_PORT:-8180}/realms/${KEYCLOAK_REALM:-retedai}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       CASE_SERVICE_URL: "${CASE_SERVICE_URL:-http://case:8001}"
+      KNOWLEDGE_CACHE_URL: ${KNOWLEDGE_CACHE_URL:-redis://valkey:6379/0}
+      KNOWLEDGE_CACHE_TTL_SECONDS: ${KNOWLEDGE_CACHE_TTL_SECONDS:-300}
     depends_on:
       db:
+        condition: service_healthy
+      valkey:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/health')"]
@@ -182,6 +186,19 @@ services:
       timeout: 5s
       retries: 12
       start_period: 30s
+    restart: unless-stopped
+
+  # Shared cache of ranked knowledge search results for a case (SCRUM-83). Nothing is
+  # persisted: a restart empties it, so no entry outlives the rules it was written under.
+  # Bounded memory with LRU eviction, so a busy cache drops old entries instead of growing.
+  valkey:
+    image: valkey/valkey:8.1-alpine
+    command: ["valkey-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     restart: unless-stopped
 
   db:
