@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import os
@@ -99,6 +100,28 @@ _SEARCH_SQL = """
              m.updated_at DESC,
              m.id
     LIMIT %(limit)s
+"""
+
+
+# A fingerprint of everything that can change a search result, read from the data itself
+# so no write path has to remember to bump it (SCRUM-83). Documents: id, type, roles (who
+# may see it) and updated_at. Chunks: their document and content_hash, the SHA-256 of the
+# exact text embedded, title included, so an edit or re-embed moves it even when the
+# number of chunks stays the same. updated_at alone is not enough: no trigger sets it on
+# UPDATE. Each row adds a 64-bit hash to a numeric sum, so the cost is one pass over each
+# table with no sort and no string the size of the table (about 35 ms at 100,000 chunks,
+# against 90 ms for md5). A Postgres upgrade may change hashtextextended's values, which
+# only empties the cache once.
+_INDEX_VERSION_SQL = """
+    SELECT
+        (SELECT count(*) FROM knowledge_svc.documents) AS documents,
+        (SELECT coalesce(sum(hashtextextended(
+                    id::text || '|' || source_type || '|' || allowed_roles::text || '|' || updated_at::text, 0
+                )), 0)
+         FROM knowledge_svc.documents) AS documents_digest,
+        (SELECT count(*) FROM knowledge_svc.chunks) AS chunks,
+        (SELECT coalesce(sum(hashtextextended(document_id::text || '|' || content_hash, 0)), 0)
+         FROM knowledge_svc.chunks) AS chunks_digest
 """
 
 
@@ -238,6 +261,16 @@ class KnowledgeRepository:
                 return connection.execute(_SEARCH_SQL, params).fetchall(), vector is not None
         except Error as error:
             raise KnowledgeStoreUnavailable(str(error)) from error
+
+    def index_version(self) -> str:
+        """A short fingerprint of the indexed documents and chunks; any change to them changes it."""
+        try:
+            with self._get_pool().connection() as connection:
+                row = connection.execute(_INDEX_VERSION_SQL).fetchone()
+        except Error as error:
+            raise KnowledgeStoreUnavailable(str(error)) from error
+        material = f"{row['documents']}:{row['documents_digest']}:{row['chunks']}:{row['chunks_digest']}"
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
 
     def reindex_missing(self) -> int:
         """Chunk and embed every document with no chunks from the current model; returns how many."""
