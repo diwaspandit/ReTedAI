@@ -93,8 +93,8 @@ docker build --file Dockerfile --target builder --tag retedai-web-test .
 docker run --rm retedai-web-test npm test -- tests/auth-ui.test.tsx
 ```
 
-The two tests verify that the current sign-in and sign-out controls are
-disabled placeholders. The production runner image does not include the
+The two tests mock `useAuth` and verify that the sign-in and sign-out controls
+call their respective handlers. The production runner image does not include the
 builder's complete development dependencies or test source; run Vitest in the
 builder image, not the production image.
 
