@@ -90,7 +90,7 @@ the `web` directory:
 
 ```bash
 docker build --file Dockerfile --target builder --tag retedai-web-test .
-docker run --rm retedai-web-test npm test -- __tests__/auth-ui.test.tsx
+docker run --rm retedai-web-test npm test -- tests/auth-ui.test.tsx
 ```
 
 The two tests verify that the current sign-in and sign-out controls are

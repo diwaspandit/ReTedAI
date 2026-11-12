@@ -7,7 +7,7 @@ AC2  A case cannot be created when a required field is missing or invalid.
 AC3  Creating a case generates a unique case ID.
 AC4  The case is stored and can be retrieved afterwards.
 AC5  A confirmation is displayed after a successful create. Covered in
-     web/__tests__/create-case.test.tsx, not here: it is form behaviour.
+     web/tests/create-case.test.tsx, not here: it is form behaviour.
 """
 
 from datetime import datetime
