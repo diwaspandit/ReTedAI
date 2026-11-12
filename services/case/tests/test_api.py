@@ -1,52 +1,30 @@
-from datetime import datetime, timedelta, timezone
 import os
 from typing import Callable, Iterator
 from uuid import UUID
 
-import jwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from app.auth import TokenVerifier, get_verifier
 from app.db import repository as real_repository
 from app.main import app
 
 client = TestClient(app)
 
 database_required = pytest.mark.skipif(
-    not os.environ.get("DATABASE_URL"),
-    reason="DATABASE_URL is required for PostgreSQL integration tests",
+    not os.environ.get("TEST_DATABASE_URL"),
+    reason="TEST_DATABASE_URL is required for PostgreSQL integration tests",
 )
 
-ISSUER = "https://issuer.test/realms/retedai"
-AUDIENCE = "retedai-web"
+
+@pytest.fixture(autouse=True)
+def set_client_auth(auth_headers) -> None:
+    client.headers.update(auth_headers)
 
 
-@pytest.fixture
-def signed_token_headers(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], dict[str, str]]:
-    signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    verifier = TokenVerifier(
-        issuer=ISSUER,
-        audience=AUDIENCE,
-        get_signing_key=lambda _token: signing_key.public_key(),
-    )
-    monkeypatch.setitem(app.dependency_overrides, get_verifier, lambda: verifier)
-
-    def headers_for_role(role: str) -> dict[str, str]:
-        claims = {
-            "iss": ISSUER,
-            "aud": AUDIENCE,
-            "sub": f"{role}-user",
-            "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
-            "typ": "Bearer",
-            "azp": AUDIENCE,
-            "realm_access": {"roles": [role]},
-        }
-        token = jwt.encode(claims, signing_key, algorithm="RS256")
-        return {"Authorization": f"Bearer {token}"}
-
-    return headers_for_role
+@pytest.fixture(autouse=True)
+def use_test_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    if database_url := os.environ.get("TEST_DATABASE_URL"):
+        monkeypatch.setenv("DATABASE_URL", database_url)
 
 
 @pytest.fixture
@@ -81,6 +59,7 @@ def test_create_case_rejects_missing_required_fields(missing_field: str) -> None
     assert response.status_code == 422
 
 
+@pytest.mark.integration
 @database_required
 def test_create_get_and_approve_case(
     signed_token_headers: Callable[[str], dict[str, str]],
@@ -126,8 +105,9 @@ def test_create_get_and_approve_case(
     assert approved.json()["status"] == "approved"
 
 
+@pytest.mark.integration
 @database_required
-def test_create_case_is_persisted_in_postgresql() -> None:
+def test_create_case_is_persisted_in_postgresql(created_case_ids: list[str]) -> None:
     created = client.post(
         "/cases",
         json={
@@ -138,8 +118,10 @@ def test_create_case_is_persisted_in_postgresql() -> None:
     )
     assert created.status_code == 201
     case_id = created.json()["id"]
+    created_case_ids.append(case_id)
 
-    psycopg = pytest.importorskip("psycopg")
+    import psycopg
+
     with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
         row = connection.execute(
             """
@@ -161,13 +143,14 @@ def test_create_case_is_persisted_in_postgresql() -> None:
 
 @pytest.mark.integration
 @database_required
-def test_list_engineers_and_assign_case() -> None:
+def test_list_engineers_and_assign_case(created_case_ids: list[str]) -> None:
     created = client.post(
         "/cases",
         json={"title": "Queue backlog", "description": "The support queue is growing quickly.", "priority": "high"},
     )
     assert created.status_code == 201
     case_id = created.json()["id"]
+    created_case_ids.append(case_id)
 
     engineers = client.get("/engineers")
     assert engineers.status_code == 200
@@ -176,7 +159,6 @@ def test_list_engineers_and_assign_case() -> None:
     assigned = client.post(
         f"/cases/{case_id}/assign",
         json={"assignee_id": engineer["id"]},
-        headers={"x-user-id": "dispatcher", "x-user-role": "analyst"},
     )
     assert assigned.status_code == 200
     assert assigned.json()["assigned_to"] == engineer["id"]
@@ -188,7 +170,6 @@ def test_assignment_rejects_unknown_engineer() -> None:
     response = client.post(
         "/cases/00000000-0000-0000-0000-000000000001/assign",
         json={"assignee_id": "missing-engineer"},
-        headers={"x-user-id": "dispatcher", "x-user-role": "analyst"},
     )
     assert response.status_code == 422
 
@@ -234,7 +215,6 @@ def test_engineer_assignment_uses_database_transaction(monkeypatch, case_exists)
 
     response = client.post(
         f"/cases/{case_id}/assign", json={"assignee_id": "maya-chen"},
-        headers={"x-user-id": "dispatcher"},
     )
 
     assert response.status_code == (200 if case_exists else 404)
@@ -243,19 +223,20 @@ def test_engineer_assignment_uses_database_transaction(monkeypatch, case_exists)
     assert calls[0].args[1] == ("maya-chen", UUID(case_id))
     if case_exists:
         assert response.json()["assigned_to"] == "maya-chen"
-        assert calls[1].args[1][1:] == (UUID(case_id), "case.assigned: Maya Chen", "dispatcher")
+        assert calls[1].args[1][1:] == (UUID(case_id), "case.assigned: Maya Chen", "analyst-user")
     else:
         assert len(calls) == 1
 
 
 @pytest.mark.integration
 @database_required
-def test_update_case() -> None:
+def test_update_case(created_case_ids: list[str]) -> None:
     created = client.post(
         "/cases",
         json={"title": "Original title", "description": "The original case description is detailed.", "priority": "medium"},
     )
     case_id = created.json()["id"]
+    created_case_ids.append(case_id)
 
     updated = client.patch(
         f"/cases/{case_id}",
@@ -265,7 +246,6 @@ def test_update_case() -> None:
             "priority": "high",
             "status": "resolved",
         },
-        headers={"x-user-id": "editor", "x-user-role": "analyst"},
     )
     assert updated.status_code == 200
     assert updated.json()["title"] == "Updated title"
@@ -280,7 +260,6 @@ def test_update_case() -> None:
 def test_update_case_validates_fields(payload) -> None:
     response = client.patch(
         "/cases/00000000-0000-0000-0000-000000000001", json=payload,
-        headers={"x-user-id": "editor", "x-user-role": "analyst"},
     )
     assert response.status_code == 422
 
@@ -311,7 +290,6 @@ def test_update_case_transaction_and_audit(monkeypatch, case_exists) -> None:
     monkeypatch.setattr(main, "repository", repository)
     response = client.patch(
         f"/cases/{case_id}", json={"title": "Updated title", "priority": "critical"},
-        headers={"x-user-id": "editor"},
     )
     assert response.status_code == (200 if case_exists else 404)
     connection.transaction.assert_called_once()
@@ -322,7 +300,7 @@ def test_update_case_transaction_and_audit(monkeypatch, case_exists) -> None:
     if case_exists:
         assert response.json()["assigned_engineer"]["id"] == "maya-chen"
         assert calls[1].args[1][1:] == (
-            UUID(case_id), "case.updated: priority, title", "editor"
+            UUID(case_id), "case.updated: priority, title", "analyst-user"
         )
     else:
         assert len(calls) == 1

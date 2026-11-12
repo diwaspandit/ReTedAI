@@ -1,6 +1,6 @@
 """PostgreSQL integration tests for case assignment (SCRUM-30 Task 5).
 
-These run against the real repository and database. They need DATABASE_URL and
+These run against the real repository and database. They need TEST_DATABASE_URL and
 the case_svc tables, and they are skipped otherwise. Every case gets a unique
 title marker and is deleted afterwards.
 """
@@ -11,20 +11,25 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from app.auth import CurrentUser
 from app.db import AVAILABLE_ENGINEERS
 from app.db import repository as real_repository
-from app.deps import CurrentUser
 from app.main import app
 from app.schemas import CreateCaseRequest
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(not os.environ.get("DATABASE_URL"), reason="DATABASE_URL is required"),
+    pytest.mark.skipif(not os.environ.get("TEST_DATABASE_URL"), reason="TEST_DATABASE_URL is required"),
 ]
 
-ANALYST = CurrentUser(id="assignment-integration", role="analyst")
+ANALYST = CurrentUser(id="assignment-integration", roles=["analyst"])
 MAYA = AVAILABLE_ENGINEERS[0]
 NOAH = AVAILABLE_ENGINEERS[1]
+
+
+@pytest.fixture(autouse=True)
+def use_test_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", os.environ["TEST_DATABASE_URL"])
 
 
 @pytest.fixture
@@ -51,15 +56,14 @@ def case_id(created_ids) -> str:
 
 
 @pytest.fixture
-def client() -> TestClient:
-    return TestClient(app)
+def client(auth_headers) -> TestClient:
+    return TestClient(app, headers=auth_headers)
 
 
 def assign(client: TestClient, case_id: str, engineer_id: str):
     return client.post(
         f"/cases/{case_id}/assign",
         json={"assignee_id": engineer_id},
-        headers={"x-user-id": "dispatcher"},
     )
 
 

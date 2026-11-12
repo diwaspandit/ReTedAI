@@ -1,62 +1,33 @@
 """PostgreSQL integration tests for case retrieval, filtering, and list updates (SCRUM-66).
 
-These run against the real CaseRepository, so the SQL status and priority filters,
-approval, and PATCH updates all hit the database. They need DATABASE_URL and the
-case_svc tables, and they are skipped otherwise.
+These run against the real CaseRepository and case_svc tables. The API route
+filters repository results in Python; a separate test checks repository SQL
+filters directly. The suite requires TEST_DATABASE_URL and is skipped otherwise.
 
 Every case created here gets a unique marker in its title and is deleted afterwards,
 so the test never depends on or changes the seed data.
 """
 
 import os
-from datetime import datetime, timedelta, timezone
-from typing import Callable
 from uuid import uuid4
 
-import jwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from app.auth import CurrentUser, TokenVerifier, get_verifier
+from app.auth import CurrentUser
 from app.db import repository as real_repository
 from app.main import app
 from app.schemas import CreateCaseRequest
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(not os.environ.get("DATABASE_URL"), reason="DATABASE_URL is required"),
+    pytest.mark.skipif(not os.environ.get("TEST_DATABASE_URL"), reason="TEST_DATABASE_URL is required"),
 ]
 
 ANALYST = CurrentUser(id="integration-test", roles=["analyst"])
-ISSUER = "https://issuer.test/realms/retedai"
-AUDIENCE = "retedai-web"
-
-
-@pytest.fixture
-def signed_token_headers(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], dict[str, str]]:
-    signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    verifier = TokenVerifier(
-        issuer=ISSUER,
-        audience=AUDIENCE,
-        get_signing_key=lambda _token: signing_key.public_key(),
-    )
-    monkeypatch.setitem(app.dependency_overrides, get_verifier, lambda: verifier)
-
-    def headers_for_role(role: str) -> dict[str, str]:
-        claims = {
-            "iss": ISSUER,
-            "aud": AUDIENCE,
-            "sub": f"{role}-user",
-            "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
-            "typ": "Bearer",
-            "azp": AUDIENCE,
-            "realm_access": {"roles": [role]},
-        }
-        token = jwt.encode(claims, signing_key, algorithm="RS256")
-        return {"Authorization": f"Bearer {token}"}
-
-    return headers_for_role
+@pytest.fixture(autouse=True)
+def use_test_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", os.environ["TEST_DATABASE_URL"])
 
 
 @pytest.fixture
@@ -97,8 +68,8 @@ def cases(marker, created_ids):
 
 
 @pytest.fixture
-def client() -> TestClient:
-    return TestClient(app)
+def client(auth_headers) -> TestClient:
+    return TestClient(app, headers=auth_headers)
 
 
 def ids_for(
@@ -151,7 +122,7 @@ def test_sql_filters_on_the_repository_match_the_route(cases) -> None:
 def test_approval_moves_a_case_between_status_filters(
     client: TestClient,
     cases: dict[str, str],
-    signed_token_headers: Callable[[str], dict[str, str]],
+    signed_token_headers,
 ) -> None:
     approver_headers = signed_token_headers("approver")
     approved = client.post(
@@ -169,7 +140,6 @@ def test_priority_update_is_reflected_in_the_priority_filter(client, cases) -> N
     patched = client.patch(
         f"/cases/{cases['low']}",
         json={"priority": "critical"},
-        headers={"x-user-id": "integration-test"},
     )
 
     assert patched.status_code == 200

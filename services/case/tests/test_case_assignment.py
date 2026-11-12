@@ -58,15 +58,14 @@ def repository(monkeypatch, connection) -> CaseRepository:
 
 
 @pytest.fixture
-def client(repository) -> TestClient:
-    return TestClient(main.app)
+def client(repository, auth_headers) -> TestClient:
+    return TestClient(main.app, headers=auth_headers)
 
 
 def assign(client, engineer_id: str, case_id: str = CASE_ID):
     return client.post(
         f"/cases/{case_id}/assign",
         json={"assignee_id": engineer_id},
-        headers={"x-user-id": "dispatcher"},
     )
 
 
@@ -90,7 +89,7 @@ def test_assignment_is_recorded_in_the_case_history(client, repository, connecti
     assign(client, MAYA.id)
 
     audit = connection.execute.call_args_list[1].args[1]
-    assert audit[1:] == (UUID(CASE_ID), f"case.assigned: {MAYA.name}", "dispatcher")
+    assert audit[1:] == (UUID(CASE_ID), f"case.assigned: {MAYA.name}", "analyst-user")
 
 
 def test_response_returns_the_assigned_engineer(client) -> None:
@@ -98,7 +97,7 @@ def test_response_returns_the_assigned_engineer(client) -> None:
 
     assert body["case_id"] == CASE_ID
     assert body["assigned_to"] == MAYA.id
-    assert body["assigned_by"] == "dispatcher"
+    assert body["assigned_by"] == "analyst-user"
 
 
 # --- Reassigning ---
