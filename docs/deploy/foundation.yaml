@@ -1,0 +1,597 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  ReTedAI demo foundation: a two-AZ VPC, public and private subnet tiers,
+  single-NAT internet egress, security groups, and a private Cloud Map
+  namespace. Designed for a short-lived AWS Free plan deployment.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: retedai
+    AllowedPattern: "^[a-z][a-z0-9-]{1,30}$"
+    Description: Lowercase project identifier used in resource names and tags.
+
+  EnvironmentName:
+    Type: String
+    Default: demo
+    AllowedValues:
+      - demo
+      - test
+      - development
+    Description: Deployment environment name.
+
+  VpcCidr:
+    Type: String
+    Default: 10.42.0.0/16
+    AllowedPattern: "^(10\\.(?:[0-9]{1,3}\\.){2}[0-9]{1,3}|172\\.(?:1[6-9]|2[0-9]|3[01])\\.[0-9]{1,3}\\.[0-9]{1,3}|192\\.168\\.[0-9]{1,3}\\.[0-9]{1,3})/(?:1[6-9]|2[0-8])$"
+    Description: Private IPv4 CIDR for the VPC.
+
+  NamespaceName:
+    Type: String
+    Default: retedai.local
+    AllowedPattern: "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+    Description: Private Cloud Map DNS namespace.
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      InstanceTenancy: default
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-vpc"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-igw"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      InternetGatewayId: !Ref InternetGateway
+      VpcId: !Ref Vpc
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: 10.42.0.0/24
+      MapPublicIpOnLaunch: false
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-public-a"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Tier
+          Value: public
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      CidrBlock: 10.42.1.0/24
+      MapPublicIpOnLaunch: false
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-public-b"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Tier
+          Value: public
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  ApplicationSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: 10.42.10.0/24
+      MapPublicIpOnLaunch: false
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-application-a"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Tier
+          Value: application
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  ApplicationSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      CidrBlock: 10.42.11.0/24
+      MapPublicIpOnLaunch: false
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-application-b"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Tier
+          Value: application
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  DatabaseSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: 10.42.20.0/24
+      MapPublicIpOnLaunch: false
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-database-a"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Tier
+          Value: database
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  DatabaseSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      CidrBlock: 10.42.21.0/24
+      MapPublicIpOnLaunch: false
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-database-b"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: Tier
+          Value: database
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  NatElasticIp:
+    Type: AWS::EC2::EIP
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-nat-eip"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      AllocationId: !GetAtt NatElasticIp.AllocationId
+      ConnectivityType: public
+      SubnetId: !Ref PublicSubnetA
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-nat"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-public-rt"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnetA
+
+  PublicSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnetB
+
+  ApplicationRouteTableA:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-application-a-rt"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  ApplicationDefaultRouteA:
+    Type: AWS::EC2::Route
+    Properties:
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway
+      RouteTableId: !Ref ApplicationRouteTableA
+
+  ApplicationSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref ApplicationRouteTableA
+      SubnetId: !Ref ApplicationSubnetA
+
+  ApplicationRouteTableB:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-application-b-rt"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  ApplicationDefaultRouteB:
+    Type: AWS::EC2::Route
+    Properties:
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway
+      RouteTableId: !Ref ApplicationRouteTableB
+
+  ApplicationSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref ApplicationRouteTableB
+      SubnetId: !Ref ApplicationSubnetB
+
+  DatabaseRouteTableA:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-database-a-rt"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  DatabaseSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref DatabaseRouteTableA
+      SubnetId: !Ref DatabaseSubnetA
+
+  DatabaseRouteTableB:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-database-b-rt"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  DatabaseSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref DatabaseRouteTableB
+      SubnetId: !Ref DatabaseSubnetB
+
+  TaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: ReTedAI ECS task traffic
+      GroupName: !Sub "${ProjectName}-${EnvironmentName}-task-sg"
+      SecurityGroupEgress:
+        - Description: Outbound access through the NAT gateway and to VPC resources
+          IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-task-sg"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+      VpcId: !Ref Vpc
+
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: ReTedAI internet-facing ALB traffic
+      GroupName: !Sub "${ProjectName}-${EnvironmentName}-alb-sg"
+      SecurityGroupIngress:
+        - Description: HTTPS from the internet
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+      SecurityGroupEgress:
+        - Description: Kong proxy traffic to ECS tasks
+          IpProtocol: tcp
+          FromPort: 8000
+          ToPort: 8000
+          DestinationSecurityGroupId: !Ref TaskSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-alb-sg"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+      VpcId: !Ref Vpc
+
+  RdsSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: ReTedAI PostgreSQL traffic from ECS tasks
+      GroupName: !Sub "${ProjectName}-${EnvironmentName}-rds-sg"
+      SecurityGroupEgress:
+        - Description: Prevent the default allow-all egress rule
+          IpProtocol: "-1"
+          CidrIp: 127.0.0.1/32
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-rds-sg"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+      VpcId: !Ref Vpc
+
+  TaskIngressFromAlb:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: Kong proxy traffic from the ALB
+      GroupId: !Ref TaskSecurityGroup
+      IpProtocol: tcp
+      FromPort: 8000
+      ToPort: 8000
+      SourceSecurityGroupId: !Ref AlbSecurityGroup
+
+  TaskSelfIngressWeb:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: Next.js traffic between ReTedAI tasks
+      GroupId: !Ref TaskSecurityGroup
+      IpProtocol: tcp
+      FromPort: 3000
+      ToPort: 3000
+      SourceSecurityGroupId: !Ref TaskSecurityGroup
+
+  TaskSelfIngressRabbitMq:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: RabbitMQ AMQP traffic between ReTedAI tasks
+      GroupId: !Ref TaskSecurityGroup
+      IpProtocol: tcp
+      FromPort: 5672
+      ToPort: 5672
+      SourceSecurityGroupId: !Ref TaskSecurityGroup
+
+  TaskSelfIngressServices:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: ReTedAI service traffic between tasks
+      GroupId: !Ref TaskSecurityGroup
+      IpProtocol: tcp
+      FromPort: 8000
+      ToPort: 8005
+      SourceSecurityGroupId: !Ref TaskSecurityGroup
+
+  TaskSelfIngressKeycloak:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: Keycloak traffic between ReTedAI tasks
+      GroupId: !Ref TaskSecurityGroup
+      IpProtocol: tcp
+      FromPort: 8080
+      ToPort: 8080
+      SourceSecurityGroupId: !Ref TaskSecurityGroup
+
+  RdsIngressFromTasks:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: PostgreSQL from ReTedAI ECS tasks
+      GroupId: !Ref RdsSecurityGroup
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      SourceSecurityGroupId: !Ref TaskSecurityGroup
+
+  ServiceNamespace:
+    Type: AWS::ServiceDiscovery::PrivateDnsNamespace
+    Properties:
+      Description: Private service discovery namespace for ReTedAI
+      Name: !Ref NamespaceName
+      Tags:
+        - Key: Name
+          Value: !Ref NamespaceName
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+      Vpc: !Ref Vpc
+
+Outputs:
+  StackName:
+    Description: Foundation CloudFormation stack name.
+    Value: !Ref AWS::StackName
+
+  DeploymentRegion:
+    Description: AWS Region containing the foundation.
+    Value: !Ref AWS::Region
+
+  VpcId:
+    Description: ReTedAI VPC ID.
+    Value: !Ref Vpc
+
+  PublicSubnetAId:
+    Description: Public subnet ID in the first availability zone.
+    Value: !Ref PublicSubnetA
+
+  PublicSubnetBId:
+    Description: Public subnet ID in the second availability zone.
+    Value: !Ref PublicSubnetB
+
+  PublicSubnetIds:
+    Description: Comma-separated public subnet IDs for the ALB.
+    Value: !Join [",", [!Ref PublicSubnetA, !Ref PublicSubnetB]]
+
+  ApplicationSubnetAId:
+    Description: Private application subnet ID in the first availability zone.
+    Value: !Ref ApplicationSubnetA
+
+  ApplicationSubnetBId:
+    Description: Private application subnet ID in the second availability zone.
+    Value: !Ref ApplicationSubnetB
+
+  ApplicationSubnetIds:
+    Description: Comma-separated private subnet IDs for ECS tasks.
+    Value: !Join [",", [!Ref ApplicationSubnetA, !Ref ApplicationSubnetB]]
+
+  DatabaseSubnetAId:
+    Description: Isolated database subnet ID in the first availability zone.
+    Value: !Ref DatabaseSubnetA
+
+  DatabaseSubnetBId:
+    Description: Isolated database subnet ID in the second availability zone.
+    Value: !Ref DatabaseSubnetB
+
+  DatabaseSubnetIds:
+    Description: Comma-separated isolated subnet IDs for the RDS subnet group.
+    Value: !Join [",", [!Ref DatabaseSubnetA, !Ref DatabaseSubnetB]]
+
+  InternetGatewayId:
+    Description: Internet gateway ID.
+    Value: !Ref InternetGateway
+
+  NatGatewayId:
+    Description: Single demo NAT gateway ID.
+    Value: !Ref NatGateway
+
+  NatElasticIpAllocationId:
+    Description: Allocation ID of the NAT gateway Elastic IP.
+    Value: !GetAtt NatElasticIp.AllocationId
+
+  PublicRouteTableId:
+    Description: Public subnet route table ID.
+    Value: !Ref PublicRouteTable
+
+  ApplicationRouteTableAId:
+    Description: First private application route table ID.
+    Value: !Ref ApplicationRouteTableA
+
+  ApplicationRouteTableBId:
+    Description: Second private application route table ID.
+    Value: !Ref ApplicationRouteTableB
+
+  DatabaseRouteTableAId:
+    Description: First isolated database route table ID.
+    Value: !Ref DatabaseRouteTableA
+
+  DatabaseRouteTableBId:
+    Description: Second isolated database route table ID.
+    Value: !Ref DatabaseRouteTableB
+
+  AlbSecurityGroupId:
+    Description: Security group ID for the internet-facing ALB.
+    Value: !Ref AlbSecurityGroup
+
+  TaskSecurityGroupId:
+    Description: Shared security group ID for ReTedAI ECS tasks.
+    Value: !Ref TaskSecurityGroup
+
+  RdsSecurityGroupId:
+    Description: Security group ID for the RDS PostgreSQL instance.
+    Value: !Ref RdsSecurityGroup
+
+  CloudMapNamespaceName:
+    Description: Private Cloud Map namespace name.
+    Value: !Ref NamespaceName
+
+  CloudMapNamespaceId:
+    Description: Private Cloud Map namespace ID.
+    Value: !Ref ServiceNamespace
+
+  CloudMapNamespaceArn:
+    Description: Private Cloud Map namespace ARN.
+    Value: !GetAtt ServiceNamespace.Arn
+
+  CloudMapHostedZoneId:
+    Description: Route 53 private hosted-zone ID managed by Cloud Map.
+    Value: !GetAtt ServiceNamespace.HostedZoneId
