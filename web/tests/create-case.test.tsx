@@ -13,6 +13,9 @@ import NewCasePage from "../app/cases/new/page";
 
 const { push } = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
+vi.mock("@/lib/keycloak", () => ({
+  getAccessToken: vi.fn().mockResolvedValue("test-token"),
+}));
 
 const TITLE = "VPN disconnects every 10 minutes";
 const DESCRIPTION = "Remote staff lose VPN on home Wi-Fi since Monday's client update.";
