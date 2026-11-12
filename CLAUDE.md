@@ -15,6 +15,15 @@ Read this file before editing, running, testing, committing, or proposing change
 
 Services must communicate over HTTP or events. Never import one service's Python package from another service.
 
+## Documentation map
+
+- Frontend tests: [`web/tests/`](web/tests/)
+- Architecture: [`docs/architecture.md`](docs/architecture.md)
+- Development guides: [`docs/development/`](docs/development/)
+- Testing instructions: [`docs/testing.md`](docs/testing.md)
+- Development reports: [`docs/ai-dev-reports/`](docs/ai-dev-reports/)
+- Sprint reports: [`docs/SprintsReports/`](docs/SprintsReports/)
+
 ## Safety and current seams
 
 The repositories in `auth`, `case`, and `knowledge' are in-memory development implementations even though PostgreSQL is provisioned. Preserve their interfaces when adding persistence. The case event emitter logs an envelope.
@@ -24,7 +33,7 @@ Never commit secrets, `.env`, `.venv`, `node_modules`, `.next`, caches, coverage
 ## Run the full stack
 
 ```bash
-cp .env.example .env
+cp docs/development/.env.example .env
 docker compose up --build
 python db/seed/load_seed.py
 ```

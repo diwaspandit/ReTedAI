@@ -2,7 +2,7 @@
 
 AI-assisted operations case management, retrieval, and diagnosis. The monorepo contains a Kong API gateway, Next.js UI, four FastAPI services, and PostgreSQL with pgvector.
 
-> Contributors and AI assistants must read [`CLAUDE.md`](CLAUDE.md) before changing the repository.
+> Contributors and AI assistants must read [`CLAUDE.md`](../CLAUDE.md) before changing the repository.
 
 ## Architecture
 
@@ -49,7 +49,7 @@ reTedAI/
 ## Quick start
 
 ```bash
-cp .env.example .env
+cp docs/development/.env.example .env
 docker compose up --build
 ```
 
@@ -136,6 +136,6 @@ docker compose config --quiet
 python scripts/smoke_test.py
 ```
 
-The smoke test expects the Compose stack and seed data to be running. See [`CLAUDE.md`](CLAUDE.md) for the full validation contract and [`docs/demo-script.md`](docs/demo-script.md) for the verified demo path.
+The smoke test expects the Compose stack and seed data to be running. See [`CLAUDE.md`](../CLAUDE.md) for the full validation contract and [`demo-script.md`](demo-script.md) for the verified demo path.
 
-See the [Docker development guide](docs/docker-development.md), [API contracts](docs/api-contracts.md), [architecture notes](docs/architecture.md), and the [demo script](docs/demo-script.md).
+See the [Docker development guide](development/docker-development.md), [API contracts](api-contracts.md), [architecture notes](architecture.md), and the [demo script](demo-script.md).
