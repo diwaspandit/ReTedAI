@@ -9,7 +9,6 @@ import hashlib
 import json
 import logging
 import os
-import threading
 import time
 
 import valkey
@@ -18,7 +17,7 @@ from valkey.exceptions import ValkeyError
 logger = logging.getLogger(__name__)
 
 # Bump the version when the cached payload's shape changes, so old entries are never read.
-KEY_PREFIX = "knowledge:case-search:v1:"
+KEY_PREFIX = "knowledge:case-search:v2:"
 DEFAULT_TTL_SECONDS = 300
 # A cache that does not answer quickly costs more than it saves.
 SOCKET_TIMEOUT_SECONDS = 0.25
@@ -26,27 +25,23 @@ SOCKET_TIMEOUT_SECONDS = 0.25
 RETRY_AFTER_SECONDS = 30.0
 
 _client: valkey.Valkey | None = None
-_client_url: str | None = None
-_lock = threading.Lock()
 _unavailable_until = 0.0
 
 
 def _get_client() -> valkey.Valkey | None:
     """The shared client, or None when no cache is configured or it recently failed."""
-    global _client, _client_url
+    global _client
     url = os.getenv("KNOWLEDGE_CACHE_URL")
     if not url or time.monotonic() < _unavailable_until:
         return None
-    with _lock:
-        if _client is None or _client_url != url:
-            # Creating the client does not connect; the first command does.
-            _client = valkey.Valkey.from_url(
-                url,
-                socket_timeout=SOCKET_TIMEOUT_SECONDS,
-                socket_connect_timeout=SOCKET_TIMEOUT_SECONDS,
-                decode_responses=True,
-            )
-            _client_url = url
+    if _client is None:
+        # Creating the client does not connect, so two threads racing here is harmless.
+        _client = valkey.Valkey.from_url(
+            url,
+            socket_timeout=SOCKET_TIMEOUT_SECONDS,
+            socket_connect_timeout=SOCKET_TIMEOUT_SECONDS,
+            decode_responses=True,
+        )
     return _client
 
 

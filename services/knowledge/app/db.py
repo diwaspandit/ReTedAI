@@ -1,4 +1,3 @@
-import hashlib
 import json
 import logging
 import os
@@ -104,14 +103,10 @@ _SEARCH_SQL = """
 
 
 # A fingerprint of everything that can change a search result, read from the data itself
-# so no write path has to remember to bump it (SCRUM-83). Documents: id, type, roles (who
-# may see it) and updated_at. Chunks: their document and content_hash, the SHA-256 of the
-# exact text embedded, title included, so an edit or re-embed moves it even when the
-# number of chunks stays the same. updated_at alone is not enough: no trigger sets it on
-# UPDATE. Each row adds a 64-bit hash to a numeric sum, so the cost is one pass over each
-# table with no sort and no string the size of the table (about 35 ms at 100,000 chunks,
-# against 90 ms for md5). A Postgres upgrade may change hashtextextended's values, which
-# only empties the cache once.
+# so no write path has to remember to bump it (SCRUM-83). Chunk content_hash covers the
+# embedded text, so edits and re-embeds move it even when the chunk count does not;
+# updated_at alone is not enough, as no trigger sets it on UPDATE. Summing per-row hashes
+# is one pass over each table with no sort.
 _INDEX_VERSION_SQL = """
     SELECT
         (SELECT count(*) FROM knowledge_svc.documents) AS documents,
@@ -269,8 +264,7 @@ class KnowledgeRepository:
                 row = connection.execute(_INDEX_VERSION_SQL).fetchone()
         except Error as error:
             raise KnowledgeStoreUnavailable(str(error)) from error
-        material = f"{row['documents']}:{row['documents_digest']}:{row['chunks']}:{row['chunks_digest']}"
-        return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
+        return f"{row['documents']}:{row['documents_digest']}:{row['chunks']}:{row['chunks_digest']}"
 
     def reindex_missing(self) -> int:
         """Chunk and embed every document with no chunks from the current model; returns how many."""
