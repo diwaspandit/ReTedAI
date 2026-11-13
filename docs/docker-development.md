@@ -29,9 +29,9 @@ Compose automatically starts declared dependencies:
 | --- | --- |
 | `docker compose up --build auth` | Auth, PostgreSQL |
 | `docker compose up --build case` | Case, PostgreSQL |
-| `docker compose up --build knowledge` | Knowledge, PostgreSQL |
-| `docker compose up --build ai` | AI, knowledge, PostgreSQL |
-| `docker compose up --build web` | Web, case, knowledge, PostgreSQL |
+| `docker compose up --build knowledge` | Knowledge, PostgreSQL, Valkey |
+| `docker compose up --build ai` | AI, knowledge, PostgreSQL, Valkey |
+| `docker compose up --build web` | Web, case, knowledge, PostgreSQL, Valkey |
 | `docker compose up --build kong` | Complete public application stack |
 
 To prove that a service's starter image boots without dependencies, run its image directly:
@@ -52,10 +52,10 @@ docker compose build auth case ai knowledge
 docker compose run --rm --no-deps auth python -m pytest -q
 docker compose run --rm --no-deps case python -m pytest -q
 docker compose run --rm --no-deps ai python -m pytest -q
-docker compose run --rm --no-deps knowledge python -m pytest -q
+docker compose run --rm --no-deps -e KNOWLEDGE_CACHE_URL= knowledge python -m pytest -q
 ```
 
-`--no-deps` proves each unit-test suite is isolated from live PostgreSQL and external model providers.
+`--no-deps` proves each unit-test suite is isolated from live PostgreSQL and external model providers. It does not stop a test container from reaching services that are already running, and Compose sets `KNOWLEDGE_CACHE_URL` for the knowledge service, so `-e KNOWLEDGE_CACHE_URL=` switches the shared Valkey cache off for the test run. Without it, while the stack is up, one test's cached search results are returned to the next test and two case search tests fail.
 
 ## Logs and troubleshooting
 
@@ -75,6 +75,7 @@ Common issues:
 - **Docker Hub credential helper hangs on public images:** confirm Docker Desktop is fully started, sign in again, or fix the local Docker credential-store configuration. Do not commit machine-specific Docker configuration.
 - **No cases after restart:** the starter case and knowledge repositories are in memory. Run `python db/seed/load_seed.py` after service recreation.
 - **Provider requests fail:** leave model keys empty to use the deterministic AI fallback, or verify the relevant key/model variables in `.env`.
+- **Knowledge cache:** Valkey holds only cached case search results and keeps nothing on disk, so restarting it is always safe. List entries with `docker compose exec valkey valkey-cli --scan --pattern 'knowledge:case-search:*'` and empty the cache with `docker compose exec valkey valkey-cli flushdb`. If Valkey is down, case searches still succeed and the knowledge log shows one `Knowledge cache ... failed` warning; the cache is retried after 30 seconds.
 
 ## Stop or reset
 
