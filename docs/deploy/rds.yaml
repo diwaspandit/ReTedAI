@@ -1,0 +1,384 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  ReTedAI demo RDS PostgreSQL stack. Creates a private, encrypted, Single-AZ
+  PostgreSQL 16 instance, generated master credentials, automated backups, and
+  per-service connection secrets. Database schemas and pgvector are installed
+  separately by db/aws/init_rds.sh.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: Foundation network
+        Parameters:
+          - DatabaseSubnetAId
+          - DatabaseSubnetBId
+          - RdsSecurityGroupId
+      - Label:
+          default: Database sizing and protection
+        Parameters:
+          - DBInstanceClass
+          - PostgresEngineVersion
+          - AllocatedStorageGiB
+          - BackupRetentionDays
+          - DeletionProtectionEnabled
+      - Label:
+          default: Naming
+        Parameters:
+          - ProjectName
+          - EnvironmentName
+          - MasterUsername
+    ParameterLabels:
+      DatabaseSubnetAId:
+        default: Isolated database subnet A
+      DatabaseSubnetBId:
+        default: Isolated database subnet B
+      RdsSecurityGroupId:
+        default: RDS security group
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: retedai
+    AllowedPattern: "^[a-z][a-z0-9-]{1,30}$"
+    Description: Lowercase project identifier used in names and tags.
+
+  EnvironmentName:
+    Type: String
+    Default: demo
+    AllowedValues:
+      - demo
+      - test
+      - development
+    Description: Deployment environment name.
+
+  DatabaseSubnetAId:
+    Type: AWS::EC2::Subnet::Id
+    Description: >-
+      First isolated database subnet from the retedai-foundation stack.
+
+  DatabaseSubnetBId:
+    Type: AWS::EC2::Subnet::Id
+    Description: >-
+      Second isolated database subnet from the retedai-foundation stack. It
+      must be in a different Availability Zone from DatabaseSubnetAId.
+
+  RdsSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: >-
+      Security group from the foundation stack that permits TCP 5432 only from
+      the ECS task security group.
+
+  DBInstanceClass:
+    Type: String
+    Default: db.t4g.micro
+    AllowedValues:
+      - db.t4g.micro
+      - db.t3.micro
+    Description: Small instance class suitable for the short-lived demo.
+
+  PostgresEngineVersion:
+    Type: String
+    Default: "16"
+    AllowedPattern: "^16(?:\\.[0-9]+(?:-R[0-9]+)?)?$"
+    Description: >-
+      PostgreSQL 16 version or version prefix. The major-only default lets RDS
+      select a currently supported PostgreSQL 16 minor release.
+
+  AllocatedStorageGiB:
+    Type: Number
+    Default: 20
+    MinValue: 20
+    MaxValue: 100
+    Description: Initial gp3 storage allocation in GiB.
+
+  BackupRetentionDays:
+    Type: Number
+    Default: 7
+    MinValue: 1
+    MaxValue: 35
+    Description: Number of days to retain automated RDS backups.
+
+  DeletionProtectionEnabled:
+    Type: String
+    Default: "true"
+    AllowedValues:
+      - "true"
+      - "false"
+    Description: >-
+      Keep true during normal operation. Update the stack with false before an
+      intentional teardown; CloudFormation will still take a final snapshot.
+
+  MasterUsername:
+    Type: String
+    Default: retedai_admin
+    MinLength: 1
+    MaxLength: 63
+    AllowedPattern: "^[A-Za-z][A-Za-z0-9_]*$"
+    Description: >-
+      PostgreSQL master login name. Its generated password is never supplied as
+      a CloudFormation parameter.
+
+Conditions:
+  UseDeletionProtection: !Equals [!Ref DeletionProtectionEnabled, "true"]
+
+Resources:
+  MasterDatabaseSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "/${ProjectName}/${EnvironmentName}/database/master"
+      Description: !Sub >-
+        Generated master credentials for ${ProjectName}-${EnvironmentName}
+        PostgreSQL.
+      GenerateSecretString:
+        SecretStringTemplate: !Sub '{"username":"${MasterUsername}"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+        RequireEachIncludedType: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-database-master"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  DatabaseSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: !Sub >-
+        Isolated database subnets for ${ProjectName}-${EnvironmentName} RDS.
+      DBSubnetGroupName: !Sub "${ProjectName}-${EnvironmentName}-postgres"
+      SubnetIds:
+        - !Ref DatabaseSubnetAId
+        - !Ref DatabaseSubnetBId
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-postgres"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      DBInstanceIdentifier: !Sub "${ProjectName}-${EnvironmentName}-postgres"
+      DBName: retedai
+      Engine: postgres
+      EngineVersion: !Ref PostgresEngineVersion
+      EngineLifecycleSupport: open-source-rds-extended-support-disabled
+      DBInstanceClass: !Ref DBInstanceClass
+      AllocatedStorage: !Ref AllocatedStorageGiB
+      StorageType: gp3
+      StorageEncrypted: true
+      MultiAZ: false
+      PubliclyAccessible: false
+      NetworkType: IPV4
+      Port: "5432"
+      DBSubnetGroupName: !Ref DatabaseSubnetGroup
+      VPCSecurityGroups:
+        - !Ref RdsSecurityGroupId
+      MasterUsername: !Ref MasterUsername
+      MasterUserPassword: !Sub >-
+        {{resolve:secretsmanager:${MasterDatabaseSecret}:SecretString:password}}
+      BackupRetentionPeriod: !Ref BackupRetentionDays
+      CopyTagsToSnapshot: true
+      DeletionProtection: !If [UseDeletionProtection, true, false]
+      AutoMinorVersionUpgrade: true
+      AllowMajorVersionUpgrade: false
+      EnableIAMDatabaseAuthentication: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-postgres"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # The current services consume DATABASE_URL as one value. These distinct
+  # secrets intentionally use the same master login until the optional
+  # db/init/06_service_logins.sh creates least-privilege service accounts.
+  AuthDatabaseUrlSecret:
+    Type: AWS::SecretsManager::Secret
+    DependsOn: Database
+    Properties:
+      Name: !Sub "/${ProjectName}/${EnvironmentName}/database/auth-url"
+      Description: PostgreSQL DATABASE_URL for the ReTedAI Auth service.
+      SecretString: !Sub
+        - >-
+          postgresql://${DatabaseUsername}:{{resolve:secretsmanager:${MasterSecretArn}:SecretString:password}}@${DatabaseHost}:${DatabasePort}/retedai?sslmode=require
+        - DatabaseUsername: !Ref MasterUsername
+          MasterSecretArn: !Ref MasterDatabaseSecret
+          DatabaseHost: !GetAtt Database.Endpoint.Address
+          DatabasePort: !GetAtt Database.Endpoint.Port
+      Tags:
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  CaseDatabaseUrlSecret:
+    Type: AWS::SecretsManager::Secret
+    DependsOn: Database
+    Properties:
+      Name: !Sub "/${ProjectName}/${EnvironmentName}/database/case-url"
+      Description: PostgreSQL DATABASE_URL for the ReTedAI Case service.
+      SecretString: !Sub
+        - >-
+          postgresql://${DatabaseUsername}:{{resolve:secretsmanager:${MasterSecretArn}:SecretString:password}}@${DatabaseHost}:${DatabasePort}/retedai?sslmode=require
+        - DatabaseUsername: !Ref MasterUsername
+          MasterSecretArn: !Ref MasterDatabaseSecret
+          DatabaseHost: !GetAtt Database.Endpoint.Address
+          DatabasePort: !GetAtt Database.Endpoint.Port
+      Tags:
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  AiDatabaseUrlSecret:
+    Type: AWS::SecretsManager::Secret
+    DependsOn: Database
+    Properties:
+      Name: !Sub "/${ProjectName}/${EnvironmentName}/database/ai-url"
+      Description: PostgreSQL DATABASE_URL for the ReTedAI AI service.
+      SecretString: !Sub
+        - >-
+          postgresql://${DatabaseUsername}:{{resolve:secretsmanager:${MasterSecretArn}:SecretString:password}}@${DatabaseHost}:${DatabasePort}/retedai?sslmode=require
+        - DatabaseUsername: !Ref MasterUsername
+          MasterSecretArn: !Ref MasterDatabaseSecret
+          DatabaseHost: !GetAtt Database.Endpoint.Address
+          DatabasePort: !GetAtt Database.Endpoint.Port
+      Tags:
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  KnowledgeDatabaseUrlSecret:
+    Type: AWS::SecretsManager::Secret
+    DependsOn: Database
+    Properties:
+      Name: !Sub "/${ProjectName}/${EnvironmentName}/database/knowledge-url"
+      Description: PostgreSQL DATABASE_URL for the ReTedAI Knowledge service.
+      SecretString: !Sub
+        - >-
+          postgresql://${DatabaseUsername}:{{resolve:secretsmanager:${MasterSecretArn}:SecretString:password}}@${DatabaseHost}:${DatabasePort}/retedai?sslmode=require
+        - DatabaseUsername: !Ref MasterUsername
+          MasterSecretArn: !Ref MasterDatabaseSecret
+          DatabaseHost: !GetAtt Database.Endpoint.Address
+          DatabasePort: !GetAtt Database.Endpoint.Port
+      Tags:
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  AutomationDatabaseUrlSecret:
+    Type: AWS::SecretsManager::Secret
+    DependsOn: Database
+    Properties:
+      Name: !Sub "/${ProjectName}/${EnvironmentName}/database/automation-url"
+      Description: PostgreSQL DATABASE_URL for the ReTedAI Automation service.
+      SecretString: !Sub
+        - >-
+          postgresql://${DatabaseUsername}:{{resolve:secretsmanager:${MasterSecretArn}:SecretString:password}}@${DatabaseHost}:${DatabasePort}/retedai?sslmode=require
+        - DatabaseUsername: !Ref MasterUsername
+          MasterSecretArn: !Ref MasterDatabaseSecret
+          DatabaseHost: !GetAtt Database.Endpoint.Address
+          DatabasePort: !GetAtt Database.Endpoint.Port
+      Tags:
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  KeycloakDatabaseSecret:
+    Type: AWS::SecretsManager::Secret
+    DependsOn: Database
+    Properties:
+      Name: !Sub "/${ProjectName}/${EnvironmentName}/database/keycloak"
+      Description: JDBC URL and PostgreSQL credentials for Keycloak.
+      SecretString: !Sub
+        - >-
+          {"url":"jdbc:postgresql://${DatabaseHost}:${DatabasePort}/keycloak?sslmode=require","username":"${DatabaseUsername}","password":"{{resolve:secretsmanager:${MasterSecretArn}:SecretString:password}}"}
+        - DatabaseUsername: !Ref MasterUsername
+          MasterSecretArn: !Ref MasterDatabaseSecret
+          DatabaseHost: !GetAtt Database.Endpoint.Address
+          DatabasePort: !GetAtt Database.Endpoint.Port
+      Tags:
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+Outputs:
+  DatabaseInstanceIdentifier:
+    Description: RDS PostgreSQL instance identifier.
+    Value: !Ref Database
+
+  DatabaseEndpointAddress:
+    Description: Private DNS endpoint for RDS PostgreSQL.
+    Value: !GetAtt Database.Endpoint.Address
+
+  DatabaseEndpointPort:
+    Description: PostgreSQL endpoint port.
+    Value: !GetAtt Database.Endpoint.Port
+
+  ApplicationDatabaseName:
+    Description: Database containing the ReTedAI service schemas.
+    Value: retedai
+
+  KeycloakDatabaseName:
+    Description: Database created by db/aws/init_rds.sh for Keycloak.
+    Value: keycloak
+
+  MasterDatabaseSecretArn:
+    Description: ARN of the generated PostgreSQL master credential secret.
+    Value: !Ref MasterDatabaseSecret
+
+  AuthDatabaseUrlSecretArn:
+    Description: ARN of the Auth service DATABASE_URL secret.
+    Value: !Ref AuthDatabaseUrlSecret
+
+  CaseDatabaseUrlSecretArn:
+    Description: ARN of the Case service DATABASE_URL secret.
+    Value: !Ref CaseDatabaseUrlSecret
+
+  AiDatabaseUrlSecretArn:
+    Description: ARN of the AI service DATABASE_URL secret.
+    Value: !Ref AiDatabaseUrlSecret
+
+  KnowledgeDatabaseUrlSecretArn:
+    Description: ARN of the Knowledge service DATABASE_URL secret.
+    Value: !Ref KnowledgeDatabaseUrlSecret
+
+  AutomationDatabaseUrlSecretArn:
+    Description: ARN of the Automation service DATABASE_URL secret.
+    Value: !Ref AutomationDatabaseUrlSecret
+
+  KeycloakDatabaseSecretArn:
+    Description: ARN of the Keycloak database connection secret.
+    Value: !Ref KeycloakDatabaseSecret
