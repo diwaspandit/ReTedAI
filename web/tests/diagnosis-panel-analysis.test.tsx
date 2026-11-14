@@ -108,6 +108,7 @@ describe("AI analysis panel", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Loading saved analysis");
     expect(screen.queryByText("Generating analysis…")).not.toBeInTheDocument();
 
+    await waitFor(() => expect(resolveSavedAnalysis).toBeTypeOf("function"));
     resolveSavedAnalysis(Response.json({ detail: "No analysis yet" }, { status: 404 }));
     expect(await screen.findByText(/No analysis yet/)).toBeInTheDocument();
   });
@@ -357,17 +358,22 @@ describe("case diagnosis panel", () => {
   });
 
   it("disables approval while pending and recovers after a network error", async () => {
+    let rejectApproval!: (error: Error) => void;
     queueResponse(
       APPROVE_URL,
       "POST",
-      () => Promise.reject(new Error("network unavailable")),
+      () => new Promise<Response>((_resolve, reject) => {
+        rejectApproval = reject;
+      }),
     );
     render(<DiagnosisPanel caseId={CASE_ID} initialStatus="pending" />);
     const user = userEvent.setup();
 
     await user.click(screen.getByRole("button", { name: "Approve this case" }));
+    await waitFor(() => expect(rejectApproval).toBeTypeOf("function"));
     expect(screen.getByRole("button", { name: "Approving case…" })).toBeDisabled();
 
+    rejectApproval(new Error("network unavailable"));
     expect(await screen.findByRole("status")).toHaveTextContent(
       "Could not reach the case service. Please try again.",
     );
