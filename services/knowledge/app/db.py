@@ -102,6 +102,24 @@ _SEARCH_SQL = """
 """
 
 
+# A fingerprint of everything that can change a search result, read from the data itself
+# so no write path has to remember to bump it (SCRUM-83). Chunk content_hash covers the
+# embedded text, so edits and re-embeds move it even when the chunk count does not;
+# updated_at alone is not enough, as no trigger sets it on UPDATE. Summing per-row hashes
+# is one pass over each table with no sort.
+_INDEX_VERSION_SQL = """
+    SELECT
+        (SELECT count(*) FROM knowledge_svc.documents) AS documents,
+        (SELECT coalesce(sum(hashtextextended(
+                    id::text || '|' || source_type || '|' || allowed_roles::text || '|' || updated_at::text, 0
+                )), 0)
+         FROM knowledge_svc.documents) AS documents_digest,
+        (SELECT count(*) FROM knowledge_svc.chunks) AS chunks,
+        (SELECT coalesce(sum(hashtextextended(document_id::text || '|' || content_hash, 0)), 0)
+         FROM knowledge_svc.chunks) AS chunks_digest
+"""
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -238,6 +256,15 @@ class KnowledgeRepository:
                 return connection.execute(_SEARCH_SQL, params).fetchall(), vector is not None
         except Error as error:
             raise KnowledgeStoreUnavailable(str(error)) from error
+
+    def index_version(self) -> str:
+        """A short fingerprint of the indexed documents and chunks; any change to them changes it."""
+        try:
+            with self._get_pool().connection() as connection:
+                row = connection.execute(_INDEX_VERSION_SQL).fetchone()
+        except Error as error:
+            raise KnowledgeStoreUnavailable(str(error)) from error
+        return f"{row['documents']}:{row['documents_digest']}:{row['chunks']}:{row['chunks_digest']}"
 
     def reindex_missing(self) -> int:
         """Chunk and embed every document with no chunks from the current model; returns how many."""

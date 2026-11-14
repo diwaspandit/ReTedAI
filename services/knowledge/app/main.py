@@ -3,8 +3,9 @@ from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from . import cache
 from .auth import CurrentUser, get_current_user, require_roles
 from .case_client import CaseNotFound, CaseServiceUnavailable, DownstreamAuthError, fetch_case
 from .db import KnowledgeStoreUnavailable, Ranking, repository
@@ -40,6 +41,18 @@ class CreateDocumentRequest(BaseModel):
         if not value.strip():
             raise ValueError("content must not be blank")
         return value
+
+
+def _read_cached(key: str) -> CaseSearchResponse | None:
+    """The cached response for key, or None. An unreadable entry is a miss, never an error."""
+    value = cache.get(key)
+    if value is None:
+        return None
+    try:
+        return CaseSearchResponse.model_validate_json(value)
+    except ValidationError:
+        logger.warning("Ignoring an unreadable knowledge cache entry")
+        return None
 
 
 def _store_unavailable() -> HTTPException:
@@ -109,9 +122,17 @@ def search_for_case(case_id: str, user: CurrentUser = Depends(get_current_user))
         logger.warning("Case service unavailable for case %s: %s", parsed_case_id, error)
         raise HTTPException(status_code=503, detail="Case service is unavailable") from error
 
+    query_text = f"{case['title']}\n\n{case['description']}"
     try:
+        key = None
+        if cache.enabled():  # only now: the case read above has already checked access
+            key = cache.cache_key(str(parsed_case_id), query_text, user.roles, repository.index_version())
+            cached = _read_cached(key)
+            if cached is not None:
+                return cached
+
         results, by_meaning = search(
-            f"{case['title']}\n\n{case['description']}",
+            query_text,
             user.roles,
             CASE_SEARCH_LIMIT,
             ranking=CASE_RANKING,
@@ -120,8 +141,13 @@ def search_for_case(case_id: str, user: CurrentUser = Depends(get_current_user))
         )
     except KnowledgeStoreUnavailable as error:
         raise _store_unavailable() from error
-    return CaseSearchResponse(
+
+    response = CaseSearchResponse(
         case_id=str(parsed_case_id),
         search_mode="hybrid" if by_meaning else "keyword_fallback",
         results=results,
     )
+    # Keyword fallback means the embedding provider failed: never keep an outage's answer.
+    if key is not None and by_meaning:
+        cache.put(key, response.model_dump_json())
+    return response
