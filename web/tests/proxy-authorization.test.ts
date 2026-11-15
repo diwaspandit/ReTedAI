@@ -1,0 +1,117 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { POST as createCase, GET as getCases } from "../app/api/cases/route";
+import { GET as getCase, PATCH as updateCase } from "../app/api/cases/[id]/route";
+import { POST as approveCase } from "../app/api/cases/[id]/approve/route";
+import { POST as assignCase } from "../app/api/cases/[id]/assign/route";
+import { GET as getEngineers } from "../app/api/engineers/route";
+import { GET as getAnalysis } from "../app/api/ai/cases/[id]/analysis/route";
+import { POST as postAnalyze } from "../app/api/ai/cases/[id]/analyze/route";
+import { GET as getKnowledgeSearch } from "../app/api/knowledge/search/route";
+
+const authorization = "Bearer exact-keycloak-access-token";
+let fetchMock: ReturnType<typeof vi.fn>;
+
+function request(url: string, init: RequestInit = {}): Request {
+  const headers = new Headers(init.headers);
+  headers.set("authorization", authorization);
+  return new Request(url, { ...init, headers });
+}
+
+function forwardedAuthorization(): string | null {
+  const [, init] = fetchMock.mock.calls[0];
+  return new Headers(init.headers).get("authorization");
+}
+
+beforeEach(() => {
+  fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("proxy authorization", () => {
+  it("forwards authorization for cases", async () => {
+    await getCases(request("http://localhost/api/cases"));
+
+    expect(forwardedAuthorization()).toBe(authorization);
+  });
+
+  it("forwards authorization when creating a case", async () => {
+    await createCase(request("http://localhost/api/cases", {
+      method: "POST",
+      body: "{}",
+    }));
+
+    expect(forwardedAuthorization()).toBe(authorization);
+  });
+
+  it("forwards authorization when getting a case by ID", async () => {
+    await getCase(request("http://localhost/api/cases/case-123"), {
+      params: Promise.resolve({ id: "case-123" }),
+    });
+
+    expect(forwardedAuthorization()).toBe(authorization);
+  });
+
+  it("forwards authorization when updating a case by ID", async () => {
+    await updateCase(request("http://localhost/api/cases/case-123", {
+      method: "PATCH",
+      body: "{}",
+    }), {
+      params: Promise.resolve({ id: "case-123" }),
+    });
+
+    expect(forwardedAuthorization()).toBe(authorization);
+  });
+
+  it("forwards authorization when approving a case", async () => {
+    await approveCase(request("http://localhost/api/cases/case-123/approve", {
+      method: "POST",
+      body: "{}",
+    }), {
+      params: Promise.resolve({ id: "case-123" }),
+    });
+
+    expect(forwardedAuthorization()).toBe(authorization);
+  });
+
+  it("forwards authorization when assigning a case", async () => {
+    await assignCase(request("http://localhost/api/cases/case-123/assign", {
+      method: "POST",
+      body: "{}",
+    }), {
+      params: Promise.resolve({ id: "case-123" }),
+    });
+
+    expect(forwardedAuthorization()).toBe(authorization);
+  });
+
+  it("forwards authorization for knowledge search", async () => {
+    await getKnowledgeSearch(request("http://localhost/api/knowledge/search?q=runbook"));
+
+    expect(forwardedAuthorization()).toBe(authorization);
+  });
+
+  it("forwards authorization for AI analysis retrieval", async () => {
+    await getAnalysis(request("http://localhost/api/ai/cases/case-123/analysis"), {
+      params: Promise.resolve({ id: "case-123" }),
+    });
+
+    expect(forwardedAuthorization()).toBe(authorization);
+  });
+
+  it("forwards authorization for AI analysis", async () => {
+    await postAnalyze(request("http://localhost/api/ai/cases/case-123/analyze"), {
+      params: Promise.resolve({ id: "case-123" }),
+    });
+
+    expect(forwardedAuthorization()).toBe(authorization);
+  });
+
+  it("forwards authorization for engineers", async () => {
+    await getEngineers(request("http://localhost/api/engineers"));
+
+    expect(forwardedAuthorization()).toBe(authorization);
+  });
+});
