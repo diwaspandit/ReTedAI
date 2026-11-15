@@ -12,6 +12,9 @@ import { CaseAssignment } from "../components/CaseAssignment";
 
 const { refresh } = vi.hoisted(() => ({ refresh: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
+vi.mock("@/lib/keycloak", () => ({
+  getAccessToken: vi.fn().mockResolvedValue("test-token"),
+}));
 
 const CASE_ID = "3f1d9b6e-0f7c-4a51-9a2e-1c0b8f6d2a44";
 const MAYA = { id: "maya-chen", name: "Maya Chen", role: "Platform engineer", availability: "available" };
@@ -41,7 +44,10 @@ describe("Case assignment panel (SCRUM-30 Task 5)", () => {
 
     expect(await screen.findByRole("option", { name: /maya chen/i })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /noah williams/i })).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledWith("/api/engineers");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/engineers",
+      expect.objectContaining({ headers: expect.any(Headers) }),
+    );
   });
 
   it("shows the currently assigned engineer and offers Reassign", async () => {

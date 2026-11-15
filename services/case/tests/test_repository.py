@@ -5,13 +5,11 @@ Two acceptance criteria are checked at the storage layer:
 AC3  Creating a case generates a unique case ID.
 AC4  The case is stored and can be retrieved afterwards.
 
-These test the repository *interface*, not SQL, so the same cases run against
-every implementation:
+These test the repository interface against the in-memory fake and the current
+PostgreSQL implementation:
 
 - memory:   MemoryCaseRepository (tests/fakes.py). Always runs.
-- postgres: Smith's repository (SCRUM-60). Runs only when TEST_DATABASE_URL is
-  set and app/pg_repository.py exists; otherwise it skips. CLAUDE.md forbids
-  tests that need a live PostgreSQL unless they are marked as integration.
+- postgres: CaseRepository (app/db.py). Runs only when TEST_DATABASE_URL is set.
 """
 
 import os
@@ -20,38 +18,60 @@ from uuid import uuid4
 
 import pytest
 
-from app.deps import CurrentUser
+from app.auth import CurrentUser
+from app.db import CaseRepository
 from app.schemas import CreateCaseRequest
 from fakes import MemoryCaseRepository
 
-USER = CurrentUser(id="tester", role="analyst")
-
-# Agree these with Smith before he writes SCRUM-60. Renaming is cheap now and
-# expensive once the tests, the service and the seed script all reference it.
-PG_MODULE = "app.pg_repository"
-PG_CLASS = "PostgresCaseRepository"
+USER = CurrentUser(id="tester", roles=["analyst"])
 
 
 def memory_repo() -> MemoryCaseRepository:
     return MemoryCaseRepository()
 
 
-def postgres_repo():
+def postgres_repo(monkeypatch) -> CaseRepository:
     url = os.getenv("TEST_DATABASE_URL")
     if not url:
         pytest.skip("set TEST_DATABASE_URL to run the PostgreSQL tests")
-    module = pytest.importorskip(PG_MODULE, reason="SCRUM-60 is not merged yet")
-    return getattr(module, PG_CLASS)(url)
+    monkeypatch.setenv("DATABASE_URL", url)
+    return CaseRepository()
 
 
 @pytest.fixture(
     params=[
-        pytest.param(memory_repo, id="memory"),
-        pytest.param(postgres_repo, id="postgres", marks=pytest.mark.integration),
+        pytest.param("memory", id="memory"),
+        pytest.param("postgres", id="postgres", marks=pytest.mark.integration),
     ]
 )
-def any_repo(request):
-    return request.param()
+def any_repo(request, monkeypatch):
+    is_postgres = request.param == "postgres"
+    repo = postgres_repo(monkeypatch) if is_postgres else memory_repo()
+    created_ids: list[str] = []
+
+    if is_postgres:
+        original_create = repo.create
+
+        def create_and_track(payload, user):
+            created = original_create(payload, user)
+            created_ids.append(created.id)
+            return created
+
+        monkeypatch.setattr(repo, "create", create_and_track)
+
+    yield repo
+
+    if is_postgres:
+        pool = repo._get_pool()
+        try:
+            if created_ids:
+                with pool.connection() as connection:
+                    connection.execute(
+                        "DELETE FROM case_svc.cases WHERE id = ANY(%s::uuid[])",
+                        (created_ids,),
+                    )
+        finally:
+            pool.close()
 
 
 @pytest.fixture
@@ -112,8 +132,21 @@ def test_ac1_new_fields_are_persisted(any_repo, new_case, valid_payload):
 
 
 @pytest.mark.integration
-def test_ac4_case_survives_a_new_repository_instance(new_case):
+def test_ac4_case_survives_a_new_repository_instance(new_case, monkeypatch):
     """The real proof it reached PostgreSQL: a brand-new repository still finds it."""
-    created = postgres_repo().create(new_case, USER)
+    first_repo = postgres_repo(monkeypatch)
+    second_repo = CaseRepository()
+    created = first_repo.create(new_case, USER)
 
-    assert postgres_repo().get(created.id) is not None
+    try:
+        assert second_repo.get(created.id) is not None
+    finally:
+        try:
+            with first_repo._get_pool().connection() as connection:
+                connection.execute(
+                    "DELETE FROM case_svc.cases WHERE id = %s",
+                    (created.id,),
+                )
+        finally:
+            first_repo._get_pool().close()
+            second_repo._get_pool().close()

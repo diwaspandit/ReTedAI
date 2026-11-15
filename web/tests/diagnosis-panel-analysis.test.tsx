@@ -1,20 +1,43 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AIAnalysisPanel } from "../components/AIAnalysisPanel";
 import { DiagnosisPanel } from "../components/DiagnosisPanel";
 
-vi.mock("@/lib/authenticated-fetch", () => ({
-  authenticatedFetch: (...args: [RequestInfo | URL, RequestInit?]) => globalThis.fetch(...args),
-}));
-
 const CASE_ID = "3f1d9b6e-0f7c-4a51-9a2e-1c0b8f6d2a44";
 const OTHER_CASE_ID = "a18d4c77-9b2e-4e31-b92e-f8c726bd10aa";
-const SAVED_ANALYSIS_URL = `/api/ai/cases/${CASE_ID}/analysis`;
-const ANALYZE_URL = `/api/ai/cases/${CASE_ID}/analyze`;
+const SAVED_ANALYSIS_URL = (caseId: string) => `/api/ai/cases/${caseId}/analysis`;
+const ANALYZE_URL = (caseId: string) => `/api/ai/cases/${caseId}/analyze`;
+const APPROVE_URL = `/api/cases/${CASE_ID}/approve`;
 
+type MockResponse = Response | (() => Promise<Response>);
+
+const responseQueues = new Map<string, Array<() => Promise<Response>>>();
 let fetchMock: ReturnType<typeof vi.fn>;
+
+vi.mock("@/lib/keycloak", () => ({
+  getAccessToken: vi.fn().mockResolvedValue("test-token"),
+}));
+
+function requestKey(url: string, method: string) {
+  return `${method.toUpperCase()} ${url}`;
+}
+
+function queueResponse(url: string, method: string, response: MockResponse) {
+  const key = requestKey(url, method);
+  const queue = responseQueues.get(key) ?? [];
+  queue.push(() => Promise.resolve(typeof response === "function" ? response() : response));
+  responseQueues.set(key, queue);
+}
+
+function queueMissingAnalysis(caseId = CASE_ID) {
+  queueResponse(
+    SAVED_ANALYSIS_URL(caseId),
+    "GET",
+    Response.json({ detail: "No analysis yet" }, { status: 404 }),
+  );
+}
 
 const savedAnalysis = {
   case_id: CASE_ID,
@@ -25,20 +48,26 @@ const savedAnalysis = {
   generated_at: "2026-01-01T00:00:00Z",
 };
 
-function mockNoSavedAnalysis() {
-  fetchMock.mockResolvedValueOnce(
-    Response.json({ detail: "No analysis yet" }, { status: 404 }),
-  );
-}
-
 beforeEach(() => {
-  fetchMock = vi.fn();
+  responseQueues.clear();
+  fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    const queue = responseQueues.get(requestKey(url, method));
+    const next = queue?.shift();
+    if (!next) {
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    }
+    return next();
+  });
   vi.stubGlobal("fetch", fetchMock);
 });
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe("AI analysis panel", () => {
   it("loads saved analysis without generating or taking another case action", async () => {
-    fetchMock.mockResolvedValueOnce(Response.json(savedAnalysis));
+    queueResponse(SAVED_ANALYSIS_URL(CASE_ID), "GET", Response.json(savedAnalysis));
     render(<AIAnalysisPanel caseId={CASE_ID} />);
 
     expect(await screen.findByText("AI-generated recommendations — unverified")).toBeInTheDocument();
@@ -47,14 +76,16 @@ describe("AI analysis panel", () => {
     expect(screen.getByText(/Last analyzed:/)).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith(
-      SAVED_ANALYSIS_URL,
+      SAVED_ANALYSIS_URL(CASE_ID),
       expect.objectContaining({ cache: "no-store" }),
     );
     expect(fetchMock.mock.calls[0][0]).not.toMatch(/\/analyze|\/approve|automation/i);
   });
 
   it("identifies local fallback guidance distinctly", async () => {
-    fetchMock.mockResolvedValueOnce(
+    queueResponse(
+      SAVED_ANALYSIS_URL(CASE_ID),
+      "GET",
       Response.json({ ...savedAnalysis, source_model: "local" }),
     );
     render(<AIAnalysisPanel caseId={CASE_ID} />);
@@ -65,8 +96,10 @@ describe("AI analysis panel", () => {
 
   it("shows loading saved analysis separately from generating", async () => {
     let resolveSavedAnalysis!: (response: Response) => void;
-    fetchMock.mockReturnValueOnce(
-      new Promise<Response>((resolve) => {
+    queueResponse(
+      SAVED_ANALYSIS_URL(CASE_ID),
+      "GET",
+      () => new Promise<Response>((resolve) => {
         resolveSavedAnalysis = resolve;
       }),
     );
@@ -75,12 +108,15 @@ describe("AI analysis panel", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Loading saved analysis");
     expect(screen.queryByText("Generating analysis…")).not.toBeInTheDocument();
 
+    await waitFor(() => expect(resolveSavedAnalysis).toBeTypeOf("function"));
     resolveSavedAnalysis(Response.json({ detail: "No analysis yet" }, { status: 404 }));
     expect(await screen.findByText(/No analysis yet/)).toBeInTheDocument();
   });
 
   it("distinguishes authentication and service failures from missing analysis", async () => {
-    fetchMock.mockResolvedValueOnce(
+    queueResponse(
+      SAVED_ANALYSIS_URL(CASE_ID),
+      "GET",
       Response.json({ detail: "Not authenticated" }, { status: 401 }),
     );
     const { unmount } = render(<AIAnalysisPanel caseId={CASE_ID} />);
@@ -91,7 +127,9 @@ describe("AI analysis panel", () => {
     expect(screen.queryByText(/No analysis yet/)).not.toBeInTheDocument();
 
     unmount();
-    fetchMock.mockResolvedValueOnce(
+    queueResponse(
+      SAVED_ANALYSIS_URL(CASE_ID),
+      "GET",
       Response.json({ detail: "Analysis store is unavailable" }, { status: 503 }),
     );
     render(<AIAnalysisPanel caseId={CASE_ID} />);
@@ -105,12 +143,16 @@ describe("AI analysis panel", () => {
 
   it("does not apply a late retrieval response after switching cases", async () => {
     let resolveFirstCase!: (response: Response) => void;
-    fetchMock.mockReturnValueOnce(
-      new Promise<Response>((resolve) => {
+    queueResponse(
+      SAVED_ANALYSIS_URL(CASE_ID),
+      "GET",
+      () => new Promise<Response>((resolve) => {
         resolveFirstCase = resolve;
       }),
     );
-    fetchMock.mockResolvedValueOnce(
+    queueResponse(
+      SAVED_ANALYSIS_URL(OTHER_CASE_ID),
+      "GET",
       Response.json({
         ...savedAnalysis,
         case_id: OTHER_CASE_ID,
@@ -130,14 +172,18 @@ describe("AI analysis panel", () => {
   });
 
   it("does not apply a late generation response after switching cases", async () => {
-    mockNoSavedAnalysis();
+    queueMissingAnalysis(CASE_ID);
     let resolveGeneration!: (response: Response) => void;
-    fetchMock.mockReturnValueOnce(
-      new Promise<Response>((resolve) => {
+    queueResponse(
+      ANALYZE_URL(CASE_ID),
+      "POST",
+      () => new Promise<Response>((resolve) => {
         resolveGeneration = resolve;
       }),
     );
-    fetchMock.mockResolvedValueOnce(
+    queueResponse(
+      SAVED_ANALYSIS_URL(OTHER_CASE_ID),
+      "GET",
       Response.json({
         ...savedAnalysis,
         case_id: OTHER_CASE_ID,
@@ -160,24 +206,24 @@ describe("AI analysis panel", () => {
   });
 
   it("clicking Analyze posts to the case analysis endpoint", async () => {
-    mockNoSavedAnalysis();
-    fetchMock.mockResolvedValueOnce(Response.json(savedAnalysis));
+    queueMissingAnalysis();
+    queueResponse(ANALYZE_URL(CASE_ID), "POST", Response.json(savedAnalysis));
     render(<AIAnalysisPanel caseId={CASE_ID} />);
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: /analyze/i }));
+    await user.click(await screen.findByRole("button", { name: /analyze/i }));
 
-    await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        ANALYZE_URL,
-        expect.objectContaining({ method: "POST" }),
-      );
-    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      ANALYZE_URL(CASE_ID),
+      expect.objectContaining({ method: "POST" }),
+    );
   });
 
   it("displays returned causes and troubleshooting steps", async () => {
-    mockNoSavedAnalysis();
-    fetchMock.mockResolvedValueOnce(
+    queueMissingAnalysis();
+    queueResponse(
+      ANALYZE_URL(CASE_ID),
+      "POST",
       Response.json({
         ...savedAnalysis,
         causes: [
@@ -194,7 +240,7 @@ describe("AI analysis panel", () => {
     render(<AIAnalysisPanel caseId={CASE_ID} />);
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: /analyze/i }));
+    await user.click(await screen.findByRole("button", { name: /analyze/i }));
 
     expect(await screen.findByText("A recent deployment changed a dependency.")).toBeInTheDocument();
     expect(screen.getByText("The upstream service is unavailable.")).toBeInTheDocument();
@@ -203,8 +249,10 @@ describe("AI analysis panel", () => {
   });
 
   it("keeps the previous saved analysis visible when regeneration fails", async () => {
-    fetchMock.mockResolvedValueOnce(Response.json(savedAnalysis));
-    fetchMock.mockResolvedValueOnce(
+    queueResponse(SAVED_ANALYSIS_URL(CASE_ID), "GET", Response.json(savedAnalysis));
+    queueResponse(
+      ANALYZE_URL(CASE_ID),
+      "POST",
       Response.json(
         { detail: "AI analysis is currently unavailable" },
         { status: 502 },
@@ -223,10 +271,12 @@ describe("AI analysis panel", () => {
   });
 
   it("offers a saved-analysis retry after retrieval fails", async () => {
-    fetchMock.mockResolvedValueOnce(
+    queueResponse(
+      SAVED_ANALYSIS_URL(CASE_ID),
+      "GET",
       Response.json({ detail: "Unavailable" }, { status: 503 }),
     );
-    fetchMock.mockResolvedValueOnce(Response.json(savedAnalysis));
+    queueResponse(SAVED_ANALYSIS_URL(CASE_ID), "GET", Response.json(savedAnalysis));
     render(<AIAnalysisPanel caseId={CASE_ID} />);
     const user = userEvent.setup();
 
@@ -238,12 +288,14 @@ describe("AI analysis panel", () => {
     expect(await screen.findByText("AI-generated recommendations — unverified")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls.every(([url]) => url === SAVED_ANALYSIS_URL)).toBe(true);
+    expect(fetchMock.mock.calls.every(([url]) => url === SAVED_ANALYSIS_URL(CASE_ID))).toBe(true);
   });
 
   it("shows a clear generation error when no saved analysis exists", async () => {
-    mockNoSavedAnalysis();
-    fetchMock.mockResolvedValueOnce(
+    queueMissingAnalysis();
+    queueResponse(
+      ANALYZE_URL(CASE_ID),
+      "POST",
       Response.json(
         { detail: "AI analysis is currently unavailable" },
         { status: 502 },
@@ -257,8 +309,30 @@ describe("AI analysis panel", () => {
     expect(screen.getByText(/No analysis yet/)).toBeInTheDocument();
   });
 
+  it("displays a safe error when analysis fails", async () => {
+    queueMissingAnalysis();
+    queueResponse(
+      ANALYZE_URL(CASE_ID),
+      "POST",
+      Response.json(
+        { detail: "AI analysis is currently unavailable" },
+        { status: 502 },
+      ),
+    );
+    render(<AIAnalysisPanel caseId={CASE_ID} />);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: /analyze/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "AI analysis is currently unavailable",
+    );
+    expect(screen.queryByText(/provider internals/)).not.toBeInTheDocument();
+  });
+});
+
+describe("case diagnosis panel", () => {
   it("keeps approval clearly scoped to the case diagnosis", async () => {
-    fetchMock.mockResolvedValueOnce(Response.json({ status: "approved" }));
+    queueResponse(APPROVE_URL, "POST", Response.json({ status: "approved" }));
     render(<DiagnosisPanel caseId={CASE_ID} diagnosis="Database connection failure" initialStatus="pending" />);
     const user = userEvent.setup();
 
@@ -269,7 +343,7 @@ describe("AI analysis panel", () => {
     await user.click(screen.getByRole("button", { name: "Approve this case" }));
 
     expect(fetchMock).toHaveBeenCalledWith(
-      `/api/cases/${CASE_ID}/approve`,
+      APPROVE_URL,
       expect.objectContaining({ method: "POST" }),
     );
     expect(await screen.findByText("Case approved.")).toBeInTheDocument();
@@ -285,8 +359,10 @@ describe("AI analysis panel", () => {
 
   it("disables approval while pending and recovers after a network error", async () => {
     let rejectApproval!: (error: Error) => void;
-    fetchMock.mockReturnValueOnce(
-      new Promise<Response>((_resolve, reject) => {
+    queueResponse(
+      APPROVE_URL,
+      "POST",
+      () => new Promise<Response>((_resolve, reject) => {
         rejectApproval = reject;
       }),
     );
@@ -294,10 +370,10 @@ describe("AI analysis panel", () => {
     const user = userEvent.setup();
 
     await user.click(screen.getByRole("button", { name: "Approve this case" }));
+    await waitFor(() => expect(rejectApproval).toBeTypeOf("function"));
     expect(screen.getByRole("button", { name: "Approving case…" })).toBeDisabled();
 
     rejectApproval(new Error("network unavailable"));
-
     expect(await screen.findByRole("status")).toHaveTextContent(
       "Could not reach the case service. Please try again.",
     );

@@ -12,6 +12,9 @@ import { CaseEditForm } from "../components/CaseEditForm";
 
 const { refresh } = vi.hoisted(() => ({ refresh: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
+vi.mock("@/lib/keycloak", () => ({
+  getAccessToken: vi.fn().mockResolvedValue("test-token"),
+}));
 
 const CASE_ID = "3f1d9b6e-0f7c-4a51-9a2e-1c0b8f6d2a44";
 

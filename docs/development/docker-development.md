@@ -11,7 +11,7 @@ Docker Compose is the canonical runtime for reTedAI. Host-based commands are opt
 ## First startup
 
 ```bash
-cp .env.example .env
+cp docs/development/.env.example .env
 docker compose config --quiet
 docker compose up --build -d --wait --wait-timeout 120
 docker compose ps

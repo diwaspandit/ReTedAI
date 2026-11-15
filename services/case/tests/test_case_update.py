@@ -60,8 +60,8 @@ def repo(monkeypatch) -> FakeRepository:
 
 
 @pytest.fixture
-def client() -> TestClient:
-    return TestClient(main.app)
+def client(auth_headers) -> TestClient:
+    return TestClient(main.app, headers=auth_headers)
 
 
 # --- Successful partial updates ---
@@ -96,10 +96,10 @@ def test_only_the_submitted_fields_are_written(client, repo) -> None:
 
 
 def test_update_is_recorded_in_the_case_history(client, repo) -> None:
-    client.patch(f"/cases/{CASE_ID}", json={"priority": "low", "title": "Renamed case"}, headers={"x-user-id": "engineer-7"})
+    client.patch(f"/cases/{CASE_ID}", json={"priority": "low", "title": "Renamed case"})
 
     audit_call = repo.connection.execute.call_args_list[1]
-    assert audit_call.args[1][1:] == (UUID(CASE_ID), "case.updated: priority, title", "engineer-7")
+    assert audit_call.args[1][1:] == (UUID(CASE_ID), "case.updated: priority, title", "analyst-user")
 
 
 def test_response_returns_the_case_after_the_update(client, repo) -> None:

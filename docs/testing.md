@@ -90,11 +90,11 @@ the `web` directory:
 
 ```bash
 docker build --file Dockerfile --target builder --tag retedai-web-test .
-docker run --rm retedai-web-test npm test -- __tests__/auth-ui.test.tsx
+docker run --rm retedai-web-test npm test -- tests/auth-ui.test.tsx
 ```
 
-The two tests verify that the current sign-in and sign-out controls are
-disabled placeholders. The production runner image does not include the
+The two tests mock `useAuth` and verify that the sign-in and sign-out controls
+call their respective handlers. The production runner image does not include the
 builder's complete development dependencies or test source; run Vitest in the
 builder image, not the production image.
 
@@ -141,20 +141,15 @@ python -m pytest -q
 ## What a healthy run looks like
 
 ```
-25 passed, 7 skipped, 15 xfailed
+120 passed, 33 skipped
 ```
 
-Use `-rxs` to see the reason attached to every skip and xfail.
+This is the host suite without `TEST_DATABASE_URL`; database integration tests
+are skipped. Set `TEST_DATABASE_URL` to a disposable database to run those
+tests as well. Use `-rs` to see skip reasons.
 
-- **skipped** are the PostgreSQL tests. They need `TEST_DATABASE_URL` set and
-  `services/case/app/pg_repository.py` to exist (SCRUM-60). CLAUDE.md forbids
-  tests that require a live database unless they are marked `integration`.
-- **xfailed** are rules the team agreed but nobody has built yet. They are
-  `xfail(strict=True)`, so they pass while the feature is missing and the suite
-  turns **red** the moment it lands.
-
-`XPASS(strict)` is not a failure to work around. It means a teammate shipped
-the feature, so delete that marker and let the test run for real.
+The database-backed tests exercise the current `CaseRepository` in
+`services/case/app/db.py` and require `TEST_DATABASE_URL`.
 
 Run the tests for one criterion with `-k`:
 
@@ -170,12 +165,11 @@ python -m pytest -q -k ac2
 | Criterion | Tests | Status |
 | --- | --- | --- |
 | **AC1** Engineer can enter a title, summary, priority and the other required information | `api::test_ac1_valid_case_is_created` | passes |
-| | `api::test_ac1_new_fields_are_saved_and_returned` | xfail, SCRUM-59 |
-| | `repo::test_ac1_new_fields_are_persisted` | xfail, SCRUM-59/60 |
-| **AC2** A case cannot be created when a required field is missing or invalid | `api::test_ac2_missing_required_field_is_rejected` | passes; new fields xfail |
-| | `api::test_ac2_invalid_field_is_rejected` | passes; new rules xfail |
+| | `repo::test_ac1_new_fields_are_persisted` | passes |
+| **AC2** A case cannot be created when a required field is missing or invalid | `api::test_ac2_missing_required_field_is_rejected` | passes |
+| | `api::test_ac2_invalid_field_is_rejected` | passes |
 | | `api::test_ac2_empty_body_is_rejected` | passes |
-| | `api::test_ac2_server_owned_fields_cannot_be_sent` | xfail, SCRUM-59 |
+| | `api::test_ac2_server_owned_fields_cannot_be_sent` | passes |
 | **AC3** Creating a case generates a unique case ID | `api::test_ac3_each_case_gets_a_unique_uuid` | passes |
 | | `repo::test_ac3_two_creates_do_not_collide` | passes |
 | **AC4** The case is stored and can be retrieved | `api::test_ac4_created_case_can_be_retrieved` | passes |
@@ -195,82 +189,60 @@ CLAUDE.md also requires authorization and not-found tests on new endpoints:
 
 | Requirement | Test |
 | --- | --- |
-| The creator from `x-user-id` is the actor on the `case.created` action | `api::test_creator_is_recorded_in_case_history` |
-| A missing header falls back to `local-user` | `api::test_creator_defaults_to_local_user_without_a_header` |
+| The signed-in user is recorded as creator on the `case.created` action | `api::test_creator_is_the_authenticated_user` |
+| Creating a case without signing in returns 401 | `api::test_create_case_requires_authentication` |
 | `emit_case_created` fires once per success and never on a rejection | `api::test_case_created_event_is_emitted_once` |
 | Case ordering is newest-first | `repo::test_list_returns_newest_first` |
 
 ## Running the PostgreSQL tests
 
 Use a separate throwaway database for integration tests; never point them at
-the normal `retedai` application database because these tests write data.
+the normal `retedai` application database because these tests write data. All
+PostgreSQL tests use `TEST_DATABASE_URL`. Integration fixtures map it to
+`DATABASE_URL`, which the current `CaseRepository` in `services/case/app/db.py`
+reads. The repository tests use `TEST_DATABASE_URL` directly.
 
-The case service integration tests in `services/case/tests/test_api.py` and
-`test_case_list_integration.py` check `DATABASE_URL`, and the case repository
-reads that same variable. By contrast, the optional PostgreSQL repository
-tests in `test_repository.py` use `TEST_DATABASE_URL`. These are separate
-settings; setting `TEST_DATABASE_URL` alone does not enable the service
-integration tests.
+The scripts under `db/init` run automatically only when PostgreSQL first
+initializes its data volume. Creating another database does not apply them
+there, so create a dedicated database and apply the schema, extension, and Case
+table scripts explicitly:
 
-Compose's files under `db/init` run automatically only when PostgreSQL first
-initializes its data volume. Creating another database with `createdb` does not
-apply those scripts to it. For the case integration tests, create a dedicated
-database and apply the case schema and table scripts explicitly:
-
-```bash
-docker compose up -d db
-docker compose exec db createdb -U retedai retedai_test
-docker compose exec -T db psql -U retedai -d retedai_test -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/01_schemas.sql
-docker compose exec -T db psql -U retedai -d retedai_test -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/03_case_tables.sql
-```
-
-Run the two database-backed approval flows in the case-service container.
 Inside Compose, PostgreSQL is reached as `db`, not `localhost`. This PowerShell
-command reads the resolved Compose credentials without displaying the password
-and passes the URL only to the one-off test container:
+example rebuilds the Case test image, creates a uniquely named database,
+applies the schema scripts, and passes `TEST_DATABASE_URL` only to the
+one-off test container:
 
 ```powershell
-$config = docker compose config --format json | ConvertFrom-Json
-$db = $config.services.db.environment
-$encodedPassword = [System.Uri]::EscapeDataString([string]$db.POSTGRES_PASSWORD)
-$testDatabaseUrl = "postgresql://$($db.POSTGRES_USER):$encodedPassword@db:5432/retedai_test"
+docker compose up -d db
+docker compose build case
+if ($LASTEXITCODE -ne 0) { throw "Case image build failed" }
 
-docker compose run --rm --no-deps -e "DATABASE_URL=$testDatabaseUrl" case python -m pytest -q `
-  tests/test_api.py::test_create_get_and_approve_case `
-  tests/test_case_list_integration.py::test_approval_moves_a_case_between_status_filters
+$testDatabase = "retedai_case_test_$([guid]::NewGuid().ToString('N'))"
+$databaseCreated = $false
+try {
+    docker compose exec db createdb -U retedai $testDatabase
+    if ($LASTEXITCODE -ne 0) { throw "Failed to create $testDatabase" }
+    $databaseCreated = $true
+
+    foreach ($script in @("01_schemas.sql", "02_extensions.sql", "03_case_tables.sql")) {
+        docker compose exec -T db psql -U retedai -d $testDatabase -v ON_ERROR_STOP=1 -f "/docker-entrypoint-initdb.d/$script"
+        if ($LASTEXITCODE -ne 0) { throw "Failed to apply $script" }
+    }
+
+    $config = docker compose config --format json | ConvertFrom-Json
+    $db = $config.services.db.environment
+    $encodedPassword = [System.Uri]::EscapeDataString([string]$db.POSTGRES_PASSWORD)
+    $testDatabaseUrl = "postgresql://$($db.POSTGRES_USER):$encodedPassword@db:5432/$testDatabase"
+
+    docker compose run --rm --no-deps -e "TEST_DATABASE_URL=$testDatabaseUrl" case python -m pytest -q
+    if ($LASTEXITCODE -ne 0) { throw "Case tests failed" }
+}
+finally {
+    if ($databaseCreated) {
+        docker compose exec db dropdb --if-exists -U retedai $testDatabase
+    }
+}
 ```
 
-`test_create_get_and_approve_case` deletes only the case it creates during
-fixture cleanup. `test_case_list_integration.py` tracks and deletes its created
-cases; case-action rows are removed by the database's cascading foreign key.
-The repository tests remain opt-in through `TEST_DATABASE_URL`, as shown in
-their test module.
-
-The two focused approval flows above were verified with **2 passed** and one
-deprecation warning. An earlier attempt skipped because `DATABASE_URL` was
-missing from the test process. A host-side connection using `localhost:5432`
-failed to authenticate against the intended Compose database; this was resolved
-for this test run by connecting through Compose's `db` hostname.
-
-The deprecation warning is separate: `ConnectionPool` currently relies on a
-default that is changing in a future release. Updating the pool configuration
-to set the relevant option explicitly remains a follow-up; it was not part of
-these test changes.
-
-## When a teammate's code lands
-
-1. Rebase on the area branch and rerun the suite.
-2. `XPASS(strict)`, or a `it.fails` test that passed: the feature is done.
-   Delete the marker and commit that as part of reviewing their PR.
-3. A normal failure: their code and the agreed contract disagree. Comment on
-   their PR naming the test, rather than changing the test to match the code.
-
-## Known risk
-
-The xfailed assertions encode field names and enum values the team has not
-signed off yet: `priority`, `category`, `requester_name`, and lowercase values
-matching the existing `status: "open"`. They also assume Smith's class is
-`PostgresCaseRepository` in `services/case/app/pg_repository.py`. If the team
-chooses differently, these tests are wrong in a quiet way, because a wrong
-xfail still reads as a pass. Settle the names in
-[api-contracts.md](api-contracts.md) first, then correct the tests to match.
+The cleanup runs only when this example successfully created the throwaway
+database, and runs even if schema setup or tests fail.

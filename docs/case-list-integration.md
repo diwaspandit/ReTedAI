@@ -76,7 +76,7 @@ No credentials, SQL, new permissions, or raw-HTML rendering were added to the UI
 
 ### 7. Verification
 
-`web/__tests__/case-list-integration.test.tsx` uses the existing Vitest setup to
+`web/tests/case-list-integration.test.tsx` uses the existing Vitest setup to
 check API loading, description mapping/search, status filtering, sorting, links,
 empty results, and safe handling of service errors and malformed responses.
 Responses are mocked, so these checks do not prove live database connectivity.
@@ -88,6 +88,6 @@ in this round.
 Run from `web/`:
 
 ```sh
-npm test -- __tests__/case-list-integration.test.tsx
+npm test -- tests/case-list-integration.test.tsx
 npm run build -- --webpack
 ```

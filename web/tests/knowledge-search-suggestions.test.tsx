@@ -16,7 +16,7 @@ it("offers knowledge titles as the user types", async () => {
   ]));
   render(<KnowledgePage />);
   const user = userEvent.setup();
-  const input = screen.getByRole("searchbox");
+  const input = screen.getByRole("combobox", { name: /keywords/i });
 
   await user.type(input, "vpn");
   await waitFor(() => {
@@ -36,6 +36,6 @@ it("shows a clear message when knowledge suggestions are unavailable", async () 
   render(<KnowledgePage />);
   const user = userEvent.setup();
 
-  await user.type(screen.getByRole("searchbox"), "vpn");
+  await user.type(screen.getByRole("combobox", { name: /keywords/i }), "vpn");
   expect(await screen.findByText("Suggestions are temporarily unavailable.")).toBeInTheDocument();
 });

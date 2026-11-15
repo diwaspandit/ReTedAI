@@ -1,6 +1,6 @@
 """PostgreSQL integration tests for the case update endpoint (SCRUM-21 Task 5).
 
-These run against the real repository and database. They need DATABASE_URL and
+These run against the real repository and database. They need TEST_DATABASE_URL and
 the case_svc tables, and they are skipped otherwise. Every case gets a unique
 title marker and is deleted afterwards.
 """
@@ -12,17 +12,22 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from app.auth import CurrentUser
 from app.db import repository as real_repository
-from app.deps import CurrentUser
 from app.main import app
 from app.schemas import CreateCaseRequest
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(not os.environ.get("DATABASE_URL"), reason="DATABASE_URL is required"),
+    pytest.mark.skipif(not os.environ.get("TEST_DATABASE_URL"), reason="TEST_DATABASE_URL is required"),
 ]
 
-ANALYST = CurrentUser(id="update-integration", role="analyst")
+ANALYST = CurrentUser(id="update-integration", roles=["analyst"])
+
+
+@pytest.fixture(autouse=True)
+def use_test_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", os.environ["TEST_DATABASE_URL"])
 
 
 @pytest.fixture
@@ -49,8 +54,8 @@ def case_id(created_ids) -> str:
 
 
 @pytest.fixture
-def client() -> TestClient:
-    return TestClient(app)
+def client(auth_headers) -> TestClient:
+    return TestClient(app, headers=auth_headers)
 
 
 def stored_row(case_id: str) -> dict:
@@ -119,12 +124,11 @@ def test_update_is_recorded_in_the_case_history(client, case_id) -> None:
     client.patch(
         f"/cases/{case_id}",
         json={"title": "Audited title"},
-        headers={"x-user-id": "auditor"},
     )
 
     actions = client.get(f"/cases/{case_id}").json()["actions"]
     update = [item for item in actions if item["action"] == "case.updated: title"]
-    assert update and update[-1]["actor"] == "auditor"
+    assert update and update[-1]["actor"] == "analyst-user"
 
 
 def test_unknown_case_returns_404_and_changes_nothing(client, created_ids) -> None:
