@@ -15,6 +15,14 @@ type SearchResult = {
   relevanceScore?: number;
 };
 
+type KnowledgeResultDetail = {
+  id: string;
+  title: string;
+  content: string;
+  type?: string;
+  source_ref?: string | null;
+};
+
 function sourceLabel(type: string | undefined): string {
   switch (type) {
     case "past_case":
@@ -26,6 +34,28 @@ function sourceLabel(type: string | undefined): string {
     default:
       return "Knowledge result";
   }
+}
+
+function hasKnowledgeResultDetail(value: unknown): value is KnowledgeResultDetail {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "id" in value &&
+    typeof value.id === "string" &&
+    "title" in value &&
+    typeof value.title === "string" &&
+    "content" in value &&
+    typeof value.content === "string" &&
+    value.content.trim().length > 0 &&
+    (!("type" in value) || typeof value.type === "string") &&
+    (!("source_ref" in value) || value.source_ref === null || typeof value.source_ref === "string")
+  );
+}
+
+function resultDetailError(status: number): string {
+  if (status === 404) return "This knowledge result is no longer available.";
+  if (status === 401 || status === 403) return "You do not have permission to view this knowledge result.";
+  return "Could not load this knowledge result. Please try again.";
 }
 
 function hasTitle(value: unknown): value is { title: string } {
@@ -69,9 +99,13 @@ export default function KnowledgePage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [selectedResult, setSelectedResult] = useState<SearchResult | null>(null);
+  const [selectedResultDetail, setSelectedResultDetail] = useState<KnowledgeResultDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState("");
   const detailHeadingRef = useRef<HTMLHeadingElement>(null);
   const resultButtonsRef = useRef(new Map<string, HTMLButtonElement>());
   const pendingFocusResultIdRef = useRef<string | null>(null);
+  const detailRequestControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (selectedResult) {
@@ -81,6 +115,8 @@ export default function KnowledgePage() {
       pendingFocusResultIdRef.current = null;
     }
   }, [selectedResult]);
+
+  useEffect(() => () => detailRequestControllerRef.current?.abort(), []);
 
   useEffect(() => {
     const trimmedQuery = query.trim();
@@ -116,13 +152,61 @@ export default function KnowledgePage() {
     };
   }, [query]);
 
+  async function openResult(result: SearchResult) {
+    detailRequestControllerRef.current?.abort();
+    const controller = new AbortController();
+    detailRequestControllerRef.current = controller;
+    pendingFocusResultIdRef.current = result.id;
+    setSelectedResult(result);
+    setSelectedResultDetail(null);
+    setDetailError("");
+    setDetailLoading(true);
+
+    try {
+      const response = await authenticatedFetch(
+        `/api/knowledge/documents/${encodeURIComponent(result.id)}`,
+        { signal: controller.signal },
+      );
+      if (!response.ok) {
+        setDetailError(resultDetailError(response.status));
+        return;
+      }
+
+      const payload: unknown = await response.json();
+      if (!hasKnowledgeResultDetail(payload) || payload.id !== result.id) {
+        throw new Error("The knowledge service returned invalid result details.");
+      }
+      setSelectedResultDetail(payload);
+    } catch {
+      if (!controller.signal.aborted) {
+        setDetailError("Could not load this knowledge result. Please try again.");
+      }
+    } finally {
+      if (!controller.signal.aborted) setDetailLoading(false);
+    }
+  }
+
+  function returnToSearchResults() {
+    detailRequestControllerRef.current?.abort();
+    detailRequestControllerRef.current = null;
+    setSelectedResult(null);
+    setSelectedResultDetail(null);
+    setDetailLoading(false);
+    setDetailError("");
+  }
+
   async function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const trimmedQuery = query.trim();
     if (!trimmedQuery) return;
 
+    detailRequestControllerRef.current?.abort();
+    detailRequestControllerRef.current = null;
     pendingFocusResultIdRef.current = null;
     setSelectedResult(null);
+    setSelectedResultDetail(null);
+    setDetailLoading(false);
+    setDetailError("");
     setLoading(true);
     setError("");
     try {
@@ -211,19 +295,23 @@ export default function KnowledgePage() {
             </span>
           </div>
           <h3 id="knowledge-detail-heading" ref={detailHeadingRef} tabIndex={-1}>
-            {selectedResult.title}
+            {selectedResultDetail?.title ?? selectedResult.title}
           </h3>
-          <p className="knowledgeDetailContent">{selectedResult.content}</p>
-          <span className="knowledgeResultId">ID: {selectedResult.id}</span>
-          {selectedResult.source_ref && (
+          {detailLoading && <p className="knowledgeMessage" role="status">Loading result details…</p>}
+          {detailError && <p className="knowledgeMessage knowledgeError" role="alert">{detailError}</p>}
+          {selectedResultDetail && (
+            <p className="knowledgeDetailContent">{selectedResultDetail.content}</p>
+          )}
+          <span className="knowledgeResultId">ID: {selectedResultDetail?.id ?? selectedResult.id}</span>
+          {(selectedResultDetail?.source_ref ?? selectedResult.source_ref) && (
             <span className="knowledgeSourceReference">
-              Source reference: {selectedResult.source_ref}
+              Source reference: {selectedResultDetail?.source_ref ?? selectedResult.source_ref}
             </span>
           )}
           <button
             className="knowledgeBackButton"
             type="button"
-            onClick={() => setSelectedResult(null)}
+            onClick={returnToSearchResults}
           >
             Back to search results
           </button>
@@ -246,23 +334,22 @@ export default function KnowledgePage() {
                   Source reference: {result.source_ref}
                 </span>
               )}
-              <button
-                className="knowledgeOpenButton"
-                type="button"
-                ref={(button) => {
-                  if (button) {
-                    resultButtonsRef.current.set(result.id, button);
-                  } else {
-                    resultButtonsRef.current.delete(result.id);
-                  }
-                }}
-                onClick={() => {
-                  pendingFocusResultIdRef.current = result.id;
-                  setSelectedResult(result);
-                }}
-              >
-                Open result
-              </button>
+              {typeof result.content === "string" && result.content.trim() && (
+                <button
+                  className="knowledgeOpenButton"
+                  type="button"
+                  ref={(button) => {
+                    if (button) {
+                      resultButtonsRef.current.set(result.id, button);
+                    } else {
+                      resultButtonsRef.current.delete(result.id);
+                    }
+                  }}
+                  onClick={() => openResult(result)}
+                >
+                  Open result
+                </button>
+              )}
             </article>
           ))}
         </section>

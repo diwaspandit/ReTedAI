@@ -8,6 +8,7 @@ import { GET as getEngineers } from "../app/api/engineers/route";
 import { GET as getAnalysis } from "../app/api/ai/cases/[id]/analysis/route";
 import { POST as postAnalyze } from "../app/api/ai/cases/[id]/analyze/route";
 import { GET as getKnowledgeSearch } from "../app/api/knowledge/search/route";
+import { GET as getKnowledgeDocument } from "../app/api/knowledge/documents/[documentId]/route";
 
 const authorization = "Bearer exact-keycloak-access-token";
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -91,6 +92,15 @@ describe("proxy authorization", () => {
     await getKnowledgeSearch(request("http://localhost/api/knowledge/search?q=runbook"));
 
     expect(forwardedAuthorization()).toBe(authorization);
+  });
+
+  it("forwards authorization when getting a knowledge result by ID", async () => {
+    await getKnowledgeDocument(request("http://localhost/api/knowledge/documents/document-123"), {
+      params: Promise.resolve({ documentId: "document-123" }),
+    });
+
+    expect(forwardedAuthorization()).toBe(authorization);
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost:8003/documents/document-123");
   });
 
   it("forwards authorization for AI analysis retrieval", async () => {
