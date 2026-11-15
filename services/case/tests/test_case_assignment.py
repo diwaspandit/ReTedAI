@@ -13,8 +13,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
+from app.auth import CurrentUser
 from app.db import AVAILABLE_ENGINEERS, CaseRepository
 from app.models import Case
+from app.schemas import CreateCaseRequest
 
 CASE_ID = "00000000-0000-0000-0000-000000000077"
 MAYA = AVAILABLE_ENGINEERS[0]
@@ -69,6 +71,25 @@ def assign(client, engineer_id: str, case_id: str = CASE_ID):
     )
 
 
+def create_case_as_analyst(repo) -> Case:
+    return repo.create(
+        CreateCaseRequest(
+            title="Case created by another user",
+            description="This case is assigned by a different user.",
+            priority="high",
+        ),
+        CurrentUser(id="analyst-user", roles=["analyst"]),
+    )
+
+
+@pytest.fixture
+def memory_client(repo, connection, monkeypatch) -> TestClient:
+    pool = MagicMock()
+    pool.connection.return_value.__enter__.return_value = connection
+    monkeypatch.setattr(repo, "_get_pool", lambda: pool)
+    return TestClient(main.app)
+
+
 # --- Assigning an available engineer ---
 
 
@@ -100,6 +121,27 @@ def test_response_returns_the_assigned_engineer(client) -> None:
     assert body["assigned_by"] == "analyst-user"
 
 
+@pytest.mark.parametrize("role", ["approver", "admin"])
+def test_approver_and_admin_can_assign_case_created_by_another_user(
+    memory_client, repo, connection, signed_token_headers, role: str
+) -> None:
+    case = create_case_as_analyst(repo)
+    assert case.actions[0].actor == "analyst-user"
+
+    response = memory_client.post(
+        f"/cases/{case.id}/assign",
+        json={"assignee_id": MAYA.id},
+        headers=signed_token_headers(role),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["assigned_to"] == MAYA.id
+    assert response.json()["assigned_by"] == f"{role}-user"
+    update_sql, parameters = connection.execute.call_args_list[0].args
+    assert "SET assigned_to = %s, assigned_at = NOW()" in update_sql
+    assert parameters == (MAYA.id, UUID(case.id))
+
+
 # --- Reassigning ---
 
 
@@ -118,6 +160,50 @@ def test_case_can_be_reassigned_to_another_engineer(client, repository, connecti
     assert response.json()["assigned_to"] == NOAH.id
     second_update = connection.execute.call_args_list[2].args[1]
     assert second_update == (NOAH.id, UUID(CASE_ID))
+
+
+@pytest.mark.parametrize("role", ["approver", "admin"])
+def test_approver_and_admin_can_reassign_case_created_by_another_user(
+    memory_client, repo, connection, signed_token_headers, role: str
+) -> None:
+    case = create_case_as_analyst(repo)
+    assert case.actions[0].actor == "analyst-user"
+    connection.execute.return_value.fetchone.side_effect = [
+        {
+            "assigned_to": MAYA.id,
+            "assigned_at": datetime(2026, 9, 28, 12, 0, tzinfo=timezone.utc),
+        },
+        {
+            "assigned_to": NOAH.id,
+            "assigned_at": datetime(2026, 9, 28, 12, 5, tzinfo=timezone.utc),
+        },
+    ]
+    headers = signed_token_headers(role)
+
+    assigned = memory_client.post(
+        f"/cases/{case.id}/assign",
+        json={"assignee_id": MAYA.id},
+        headers=headers,
+    )
+    reassigned = memory_client.post(
+        f"/cases/{case.id}/assign",
+        json={"assignee_id": NOAH.id},
+        headers=headers,
+    )
+
+    assert assigned.status_code == 200
+    assert assigned.json()["assigned_to"] == MAYA.id
+    assert reassigned.status_code == 200
+    assert reassigned.json()["assigned_to"] == NOAH.id
+    assert reassigned.json()["assigned_by"] == f"{role}-user"
+    updates = [
+        call for call in connection.execute.call_args_list
+        if "SET assigned_to = %s, assigned_at = NOW()" in call.args[0]
+    ]
+    assert [call.args[1] for call in updates] == [
+        (MAYA.id, UUID(case.id)),
+        (NOAH.id, UUID(case.id)),
+    ]
 
 
 # --- Rejected assignments ---
