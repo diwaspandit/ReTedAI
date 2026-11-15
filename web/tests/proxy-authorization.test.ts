@@ -92,6 +92,22 @@ describe("proxy authorization", () => {
     await getKnowledgeSearch(request("http://localhost/api/knowledge/search?q=runbook"));
 
     expect(forwardedAuthorization()).toBe(authorization);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/search\?q=runbook$/);
+  });
+
+  it("forwards knowledge search offset and X-Has-More", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("[]", {
+      status: 200,
+      headers: { "content-type": "application/json", "x-has-more": "true" },
+    }));
+
+    const response = await getKnowledgeSearch(
+      request("http://localhost/api/knowledge/search?q=runbook&offset=10"),
+    );
+
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/search\?q=runbook&offset=10$/);
+    expect(forwardedAuthorization()).toBe(authorization);
+    expect(response.headers.get("x-has-more")).toBe("true");
   });
 
   it("forwards authorization when getting a knowledge result by ID", async () => {

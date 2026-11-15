@@ -40,12 +40,13 @@ def search(
     roles: list[str],
     limit: int = SEARCH_LIMIT,
     *,
+    offset: int = 0,
     ranking: Ranking = SEARCH_RANKING,
     exclude_source_ref: str | None = None,
 ) -> tuple[list[SearchResult], bool]:
     """Return the results and whether matching by meaning ran (False: words only)."""
     rows, by_meaning = repository.search(
-        query, roles, limit, ranking=ranking, exclude_source_ref=exclude_source_ref
+        query, roles, limit, offset=offset, ranking=ranking, exclude_source_ref=exclude_source_ref
     )
     results = [
         SearchResult(
