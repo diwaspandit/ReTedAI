@@ -10,7 +10,7 @@ from .auth import CurrentUser, get_current_user, require_roles
 from .case_client import CaseNotFound, CaseServiceUnavailable, DownstreamAuthError, fetch_case
 from .db import KnowledgeStoreUnavailable, Ranking, repository
 from .embeddings import EmbeddingUnavailable
-from .models import CaseSearchResponse, Document, SearchResult, SourceType
+from .models import CaseSearchResponse, Document, KnowledgeResultDetail, SearchResult, SourceType
 from .search import search
 
 app = FastAPI(title="reTedAI Knowledge Service", version="0.1.0")
@@ -91,6 +91,29 @@ def create_document(payload: CreateDocumentRequest) -> Document:
         ) from error
     except KnowledgeStoreUnavailable as error:
         raise _store_unavailable() from error
+
+
+@app.get("/documents/{document_id}", response_model=KnowledgeResultDetail)
+def get_document(document_id: str, user: CurrentUser = Depends(get_current_user)) -> KnowledgeResultDetail:
+    try:
+        parsed_document_id = UUID(document_id)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail="Knowledge result not found") from error
+
+    try:
+        document = repository.get_document(parsed_document_id, user.roles)
+    except KnowledgeStoreUnavailable as error:
+        raise _store_unavailable() from error
+    if document is None:
+        raise HTTPException(status_code=404, detail="Knowledge result not found")
+
+    return KnowledgeResultDetail(
+        id=document["id"],
+        type=document["source_type"],
+        title=document["title"],
+        content=document["content"],
+        source_ref=document["source_ref"],
+    )
 
 
 @app.get("/search", response_model=list[SearchResult])

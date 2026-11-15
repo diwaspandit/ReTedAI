@@ -2,7 +2,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from psycopg import Error
 from psycopg.rows import dict_row
@@ -218,6 +218,21 @@ class KnowledgeRepository:
             content=content,
             chunks=[Chunk(content=chunk, vector=vector) for chunk, vector in zip(chunks, vectors)],
         )
+
+    def get_document(self, document_id: UUID, roles: list[str]) -> dict | None:
+        """Return a document only when it is visible to one of the caller's roles."""
+        try:
+            with self._get_pool().connection() as connection:
+                return connection.execute(
+                    """
+                    SELECT d.id::text AS id, d.source_type, d.source_ref, d.title, d.content
+                    FROM knowledge_svc.documents d
+                    WHERE d.id = %s AND d.allowed_roles && %s::text[]
+                    """,
+                    (document_id, roles),
+                ).fetchone()
+        except Error as error:
+            raise KnowledgeStoreUnavailable(str(error)) from error
 
     def search(
         self,

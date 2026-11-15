@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 from unittest.mock import Mock
+from uuid import UUID, uuid4
 
 import jwt
 import pytest
@@ -8,10 +9,20 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
 from app import main
-from app.auth import TokenVerifier, get_verifier
+from app.auth import CurrentUser, TokenVerifier, get_current_user, get_verifier
+from app.db import KnowledgeStoreUnavailable
 from app.models import Document
 
 client = TestClient(main.app)
+
+
+@pytest.fixture
+def analyst_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(
+        main.app.dependency_overrides,
+        get_current_user,
+        lambda: CurrentUser(id="analyst", roles=["analyst"]),
+    )
 
 
 def test_health() -> None:
@@ -83,3 +94,67 @@ def test_admin_can_create_document(monkeypatch, signed_token_headers) -> None:
     add_document.assert_called_once_with(
         "Network guide", "Steps to troubleshoot network access.", "doc", None
     )
+
+
+def test_get_document_returns_full_details_and_passes_roles(
+    monkeypatch: pytest.MonkeyPatch, analyst_user: None
+) -> None:
+    document_id = uuid4()
+    stored = {
+        "id": str(document_id),
+        "source_type": "runbook",
+        "source_ref": None,
+        "title": "VPN troubleshooting",
+        "content": "Complete runbook content.",
+    }
+    calls: list[tuple[UUID, list[str]]] = []
+
+    def get_document(requested_id: UUID, roles: list[str]) -> dict[str, str | None]:
+        calls.append((requested_id, roles))
+        return stored
+
+    monkeypatch.setattr(main.repository, "get_document", get_document)
+
+    response = client.get(f"/documents/{document_id}")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "id": str(document_id),
+        "type": "runbook",
+        "title": "VPN troubleshooting",
+        "content": "Complete runbook content.",
+        "source_ref": None,
+    }
+    assert calls == [(document_id, ["analyst"])]
+
+
+def test_get_document_returns_not_found_for_invalid_or_missing_id(
+    monkeypatch: pytest.MonkeyPatch, analyst_user: None
+) -> None:
+    monkeypatch.setattr(main.repository, "get_document", lambda *_args: None)
+
+    invalid = client.get("/documents/not-a-uuid")
+    missing = client.get(f"/documents/{uuid4()}")
+
+    assert invalid.status_code == 404
+    assert missing.status_code == 404
+
+
+def test_get_document_requires_authentication() -> None:
+    response = client.get(f"/documents/{uuid4()}")
+
+    assert response.status_code == 401
+
+
+def test_get_document_reports_store_unavailable(
+    monkeypatch: pytest.MonkeyPatch, analyst_user: None
+) -> None:
+    def unavailable(*_args):
+        raise KnowledgeStoreUnavailable("database unavailable")
+
+    monkeypatch.setattr(main.repository, "get_document", unavailable)
+
+    response = client.get(f"/documents/{uuid4()}")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Knowledge store is unavailable"}

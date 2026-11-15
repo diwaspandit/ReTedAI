@@ -32,6 +32,14 @@ class SearchResult(BaseModel):
     score: float
 
 
+class KnowledgeResultDetail(BaseModel):
+    id: str
+    type: SourceType
+    title: str
+    content: str
+    source_ref: str | None = None
+
+
 class CaseSearchResponse(BaseModel):
     case_id: str
     # "hybrid": matched by meaning and by words; "keyword_fallback": by words only.

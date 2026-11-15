@@ -111,3 +111,34 @@ def test_search_matching_ranking_no_match_empty_and_special_queries(
         headers=auth_headers,
     )
     assert special.status_code == 200
+
+
+def test_get_document_returns_full_content_and_hides_role_restricted_documents(
+    test_database, auth_headers, created_ids
+) -> None:
+    document = repository.add(
+        f"detail-{uuid4().hex[:10]}",
+        "Complete document content for the selected knowledge result.",
+        "runbook",
+    )
+    created_ids.append(document.id)
+    client = TestClient(app)
+
+    visible = client.get(f"/documents/{document.id}", headers=auth_headers)
+    assert visible.status_code == 200
+    assert visible.json() == {
+        "id": document.id,
+        "type": "runbook",
+        "title": document.title,
+        "content": document.content,
+        "source_ref": None,
+    }
+
+    with repository._get_pool().connection() as connection:
+        connection.execute(
+            "UPDATE knowledge_svc.documents SET allowed_roles = ARRAY['admin']::text[] WHERE id = %s",
+            (document.id,),
+        )
+
+    hidden = client.get(f"/documents/{document.id}", headers=auth_headers)
+    assert hidden.status_code == 404
