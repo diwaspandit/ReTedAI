@@ -4,6 +4,8 @@ import { authenticatedFetch } from "@/lib/authenticated-fetch";
 
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 
+const SEARCH_PAGE_SIZE = 10;
+
 type SearchResult = {
   id: string;
   title: string;
@@ -92,7 +94,10 @@ function renderSnippet(snippet: string): ReactNode[] {
 
 export default function KnowledgePage() {
   const [query, setQuery] = useState("");
+  const [submittedQuery, setSubmittedQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
+  const [offset, setOffset] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [suggestionsUnavailable, setSuggestionsUnavailable] = useState(false);
   const [searched, setSearched] = useState(false);
@@ -195,6 +200,32 @@ export default function KnowledgePage() {
     setDetailError("");
   }
 
+  async function loadResults(searchQuery: string, nextOffset: number, preserveCurrentPageOnError = false) {
+    setLoading(true);
+    setError("");
+    try {
+      const response = await authenticatedFetch(
+        `/api/knowledge/search?q=${encodeURIComponent(searchQuery)}&offset=${nextOffset}`,
+      );
+      if (!response.ok) {
+        throw new Error("Search is temporarily unavailable. Please try again.");
+      }
+      setResults(await response.json());
+      setOffset(nextOffset);
+      setHasMore(response.headers.get("X-Has-More") === "true");
+      setSearched(true);
+    } catch {
+      if (!preserveCurrentPageOnError) {
+        setResults([]);
+        setHasMore(false);
+        setSearched(true);
+      }
+      setError("Search is temporarily unavailable. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const trimmedQuery = query.trim();
@@ -207,24 +238,14 @@ export default function KnowledgePage() {
     setSelectedResultDetail(null);
     setDetailLoading(false);
     setDetailError("");
-    setLoading(true);
-    setError("");
-    try {
-      const response = await authenticatedFetch(
-        `/api/knowledge/search?q=${encodeURIComponent(trimmedQuery)}`,
-      );
-      if (!response.ok) {
-        throw new Error("Search is temporarily unavailable. Please try again.");
-      }
-      setResults(await response.json());
-      setSearched(true);
-    } catch {
-      setResults([]);
-      setSearched(true);
-      setError("Search is temporarily unavailable. Please try again.");
-    } finally {
-      setLoading(false);
-    }
+    setSubmittedQuery(trimmedQuery);
+    setOffset(0);
+    await loadResults(trimmedQuery, 0);
+  }
+
+  async function changePage(nextOffset: number) {
+    if (!submittedQuery || loading) return;
+    await loadResults(submittedQuery, nextOffset, true);
   }
 
   return (
@@ -353,6 +374,26 @@ export default function KnowledgePage() {
             </article>
           ))}
         </section>
+      )}
+      {!selectedResult && (results.length > 0 || offset > 0) && (
+        <nav className="knowledgePagination" aria-label="Search result pages">
+          <button
+            className="knowledgeBackButton"
+            type="button"
+            disabled={loading || offset === 0}
+            onClick={() => changePage(Math.max(0, offset - SEARCH_PAGE_SIZE))}
+          >
+            Previous
+          </button>
+          <button
+            className="knowledgeOpenButton"
+            type="button"
+            disabled={loading || !hasMore}
+            onClick={() => changePage(offset + SEARCH_PAGE_SIZE)}
+          >
+            Next
+          </button>
+        </nav>
       )}
     </section>
   );
