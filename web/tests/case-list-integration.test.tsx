@@ -131,6 +131,15 @@ it("pages through ten cases and resets to the first page when search, filters, o
   expect(screen.getAllByRole("article")).toHaveLength(2);
   expect(screen.getByText("Page 3 of 3")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "Previous" }));
+  expect(screen.getByText("Page 2 of 3")).toBeInTheDocument();
+  expect(screen.getAllByRole("article")).toHaveLength(10);
+  expect(screen.getByRole("link", { name: "Case 12" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Case 3" })).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Case 2" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  expect(screen.getByText("Page 3 of 3")).toBeInTheDocument();
+  expect(screen.getAllByRole("article")).toHaveLength(2);
 
   await user.type(screen.getByLabelText("Search cases"), "Case 1");
   expect(screen.getByText("Page 1 of 2")).toBeInTheDocument();
