@@ -1,14 +1,14 @@
 import logging
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from . import cache
 from .auth import CurrentUser, get_current_user, require_roles
 from .case_client import CaseNotFound, CaseServiceUnavailable, DownstreamAuthError, fetch_case
-from .db import KnowledgeStoreUnavailable, Ranking, repository
+from .db import SEARCH_LIMIT, KnowledgeStoreUnavailable, Ranking, repository
 from .embeddings import EmbeddingUnavailable
 from .models import CaseSearchResponse, Document, KnowledgeResultDetail, SearchResult, SourceType
 from .search import search
@@ -118,14 +118,20 @@ def get_document(document_id: str, user: CurrentUser = Depends(get_current_user)
 
 @app.get("/search", response_model=list[SearchResult])
 def search_documents(
+    response: Response,
     q: str = Query(min_length=1, max_length=500),
+    offset: int | None = Query(default=None, ge=0),
     user: CurrentUser = Depends(get_current_user),
 ) -> list[SearchResult]:
     try:
-        results, _ = search(q, user.roles)
+        if offset is None:
+            results, _ = search(q, user.roles)
+            return results
+        results, _ = search(q, user.roles, limit=SEARCH_LIMIT + 1, offset=offset)
     except KnowledgeStoreUnavailable as error:
         raise _store_unavailable() from error
-    return results
+    response.headers["X-Has-More"] = str(len(results) > SEARCH_LIMIT).lower()
+    return results[:SEARCH_LIMIT]
 
 
 @app.get("/cases/{case_id}/search", response_model=CaseSearchResponse)

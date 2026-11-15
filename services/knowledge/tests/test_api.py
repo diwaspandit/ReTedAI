@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from app import main
 from app.auth import CurrentUser, TokenVerifier, get_current_user, get_verifier
 from app.db import KnowledgeStoreUnavailable
-from app.models import Document
+from app.models import Document, SearchResult
 
 client = TestClient(main.app)
 
@@ -158,3 +158,76 @@ def test_get_document_reports_store_unavailable(
 
     assert response.status_code == 503
     assert response.json() == {"detail": "Knowledge store is unavailable"}
+
+
+def _search_results(count: int) -> list[SearchResult]:
+    return [
+        SearchResult(
+            id=f"document-{index}",
+            type="doc",
+            title=f"Network guide {index}",
+            snippet="Network guide",
+            content="Network troubleshooting steps.",
+            chunk="Network troubleshooting steps.",
+            score=0.5,
+        )
+        for index in range(count)
+    ]
+
+
+def test_search_offset_returns_at_most_ten_and_reports_more(monkeypatch, signed_token_headers) -> None:
+    search = Mock(return_value=(_search_results(11), True))
+    monkeypatch.setattr(main, "search", search)
+
+    response = client.get(
+        "/search",
+        params={"q": "network", "offset": 10},
+        headers=signed_token_headers("analyst"),
+    )
+
+    assert response.status_code == 200
+    assert len(response.json()) == 10
+    assert response.json()[0]["id"] == "document-0"
+    assert response.headers["x-has-more"] == "true"
+    search.assert_called_once_with("network", ["analyst"], limit=11, offset=10)
+
+
+@pytest.mark.parametrize("result_count", [2, 10])
+def test_search_last_page_reports_no_more(monkeypatch, signed_token_headers, result_count: int) -> None:
+    monkeypatch.setattr(main, "search", Mock(return_value=(_search_results(result_count), True)))
+
+    response = client.get(
+        "/search",
+        params={"q": "network", "offset": 10},
+        headers=signed_token_headers("analyst"),
+    )
+
+    assert response.status_code == 200
+    assert len(response.json()) == result_count
+    assert response.headers["x-has-more"] == "false"
+
+
+def test_search_rejects_negative_offset(monkeypatch, signed_token_headers) -> None:
+    search = Mock()
+    monkeypatch.setattr(main, "search", search)
+
+    response = client.get(
+        "/search",
+        params={"q": "network", "offset": -1},
+        headers=signed_token_headers("analyst"),
+    )
+
+    assert response.status_code == 422
+    search.assert_not_called()
+
+
+def test_search_without_offset_keeps_legacy_response(monkeypatch, signed_token_headers) -> None:
+    search = Mock(return_value=(_search_results(10), True))
+    monkeypatch.setattr(main, "search", search)
+
+    response = client.get("/search", params={"q": "network"}, headers=signed_token_headers("analyst"))
+
+    assert response.status_code == 200
+    assert len(response.json()) == 10
+    assert "x-has-more" not in response.headers
+    search.assert_called_once_with("network", ["analyst"])

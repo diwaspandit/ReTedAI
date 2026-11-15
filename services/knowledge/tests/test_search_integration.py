@@ -142,3 +142,39 @@ def test_get_document_returns_full_content_and_hides_role_restricted_documents(
 
     hidden = client.get(f"/documents/{document.id}", headers=auth_headers)
     assert hidden.status_code == 404
+
+
+def test_search_offset_returns_second_and_last_page(test_database, auth_headers, created_ids) -> None:
+    marker = f"paging-{uuid4().hex[:10]}"
+    documents = [
+        repository.add(
+            f"{marker} document {index}",
+            f"Instructions for {marker} document {index}.",
+            "doc",
+        )
+        for index in range(12)
+    ]
+    created_ids.extend(document.id for document in documents)
+    client = TestClient(app)
+
+    first_page = client.get(
+        "/search",
+        params={"q": marker, "offset": 0},
+        headers=auth_headers,
+    )
+    second_page = client.get(
+        "/search",
+        params={"q": marker, "offset": 10},
+        headers=auth_headers,
+    )
+
+    assert first_page.status_code == 200
+    assert second_page.status_code == 200
+    first_ids = {item["id"] for item in first_page.json()}
+    second_ids = {item["id"] for item in second_page.json()}
+    assert len(first_ids) == 10
+    assert first_page.headers["x-has-more"] == "true"
+    assert len(second_ids) == 2
+    assert second_page.headers["x-has-more"] == "false"
+    assert first_ids.isdisjoint(second_ids)
+    assert first_ids | second_ids == {document.id for document in documents}

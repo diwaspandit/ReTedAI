@@ -99,6 +99,7 @@ _SEARCH_SQL = """
              m.updated_at DESC,
              m.id
     LIMIT %(limit)s
+    OFFSET %(offset)s
 """
 
 
@@ -240,6 +241,7 @@ class KnowledgeRepository:
         roles: list[str],
         limit: int = SEARCH_LIMIT,
         *,
+        offset: int = 0,
         ranking: Ranking = SEARCH_RANKING,
         exclude_source_ref: str | None = None,
     ) -> tuple[list[dict], bool]:
@@ -265,6 +267,7 @@ class KnowledgeRepository:
             "meaning_required": ranking.meaning_required and vector is not None,
             "exclude_source_ref": exclude_source_ref,
             "limit": limit,
+            "offset": offset,
         }
         try:
             with self._get_pool().connection() as connection:
