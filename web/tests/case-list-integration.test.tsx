@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import CasesPage from "../app/page";
+import { CaseList } from "../components/CaseList";
 
 vi.mock("@/lib/keycloak", () => ({
   getAccessToken: vi.fn().mockResolvedValue("test-token"),
@@ -99,4 +100,87 @@ it("filters by priority and combines with the status filter", async () => {
 
   await user.click(screen.getByRole("button", { name: "Reset filters" }));
   expect(screen.getAllByRole("article")).toHaveLength(2);
+});
+
+it("pages through ten cases and resets to the first page when search, filters, or sorting change", async () => {
+  const manyCases = Array.from({ length: 22 }, (_, index) => {
+    const number = index + 1;
+    return {
+      id: `case-${number}`,
+      title: `Case ${number}`,
+      description: `Details for case ${number}`,
+      status: "open",
+      priority: number % 2 === 0 ? "low" : "high",
+      assigned_engineer: null,
+      created_at: new Date(Date.UTC(2026, 8, number)).toISOString(),
+    };
+  });
+  fetchMock.mockResolvedValue(Response.json(manyCases));
+  render(<CasesPage />);
+  await screen.findByText("Case 22");
+  const user = userEvent.setup();
+
+  expect(screen.getAllByRole("article")).toHaveLength(10);
+  expect(screen.getByText("Page 1 of 3")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Previous" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  expect(screen.getByText("Page 2 of 3")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Case 12" })).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Case 2" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  expect(screen.getAllByRole("article")).toHaveLength(2);
+  expect(screen.getByText("Page 3 of 3")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "Previous" }));
+  expect(screen.getByText("Page 2 of 3")).toBeInTheDocument();
+  expect(screen.getAllByRole("article")).toHaveLength(10);
+  expect(screen.getByRole("link", { name: "Case 12" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Case 3" })).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Case 2" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  expect(screen.getByText("Page 3 of 3")).toBeInTheDocument();
+  expect(screen.getAllByRole("article")).toHaveLength(2);
+
+  await user.type(screen.getByLabelText("Search cases"), "Case 1");
+  expect(screen.getByText("Page 1 of 2")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Case 19" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  expect(screen.getByRole("link", { name: "Case 1" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Clear search" }));
+  await user.click(screen.getByRole("button", { name: "Next" }));
+
+  await user.selectOptions(screen.getByLabelText("Priority"), "low");
+  expect(screen.getByText("Page 1 of 2")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  await user.selectOptions(screen.getByLabelText("Sort by"), "oldest");
+  expect(screen.getByText("Page 1 of 2")).toBeInTheDocument();
+  expect(screen.getAllByRole("article")[0]).toHaveTextContent("Case 2");
+});
+
+it("falls back to the last page when the case list shrinks", async () => {
+  const manyCases = Array.from({ length: 22 }, (_, index) => {
+    const number = index + 1;
+    return {
+      id: `case-${number}`,
+      title: `Case ${number}`,
+      description: `Details for case ${number}`,
+      status: "open",
+      priority: "low",
+      assigned_engineer: null,
+      created_at: new Date(Date.UTC(2026, 8, number)).toISOString(),
+    };
+  });
+  const { rerender } = render(<CaseList cases={manyCases} />);
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  expect(screen.getByText("Page 3 of 3")).toBeInTheDocument();
+
+  rerender(<CaseList cases={manyCases.slice(0, 15)} />);
+
+  expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
+  expect(screen.getAllByRole("article")).toHaveLength(5);
+  expect(screen.getByRole("link", { name: "Case 5" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Case 1" })).toBeInTheDocument();
 });
