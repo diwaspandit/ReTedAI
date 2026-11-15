@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
-from app.models import Case
+from app.models import Action, Case
 
 CASE_ID = "00000000-0000-0000-0000-000000000042"
 
@@ -25,6 +25,7 @@ def make_case(**overrides) -> Case:
         "description": "Remote staff lose VPN on home Wi-Fi since Monday's update.",
         "priority": "high",
         "status": "open",
+        "actions": [Action(action="case.created", actor="analyst-user")],
         "created_at": now,
         "updated_at": now,
     }
@@ -62,6 +63,34 @@ def repo(monkeypatch) -> FakeRepository:
 @pytest.fixture
 def client(auth_headers) -> TestClient:
     return TestClient(main.app, headers=auth_headers)
+
+
+@pytest.mark.parametrize("role", ["approver", "admin"])
+def test_approver_and_admin_can_view_case_created_by_another_user(
+    client, repo, signed_token_headers, role: str
+) -> None:
+    response = client.get(f"/cases/{CASE_ID}", headers=signed_token_headers(role))
+
+    assert response.status_code == 200
+    assert response.json()["actions"][0]["action"] == "case.created"
+    assert response.json()["actions"][0]["actor"] == "analyst-user"
+
+
+@pytest.mark.parametrize("role", ["approver", "admin"])
+def test_approver_and_admin_can_edit_case_created_by_another_user(
+    client, repo, signed_token_headers, role: str
+) -> None:
+    response = client.patch(
+        f"/cases/{CASE_ID}",
+        json={"title": f"Edited by {role}"},
+        headers=signed_token_headers(role),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["actions"][0]["actor"] == "analyst-user"
+    update_sql, parameters = repo.connection.execute.call_args_list[0].args
+    assert "SET title = %s, updated_at = NOW()" in update_sql
+    assert parameters == (f"Edited by {role}", UUID(CASE_ID))
 
 
 # --- Successful partial updates ---

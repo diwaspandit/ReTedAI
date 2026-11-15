@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 
 from app import main
 from app.db import AVAILABLE_ENGINEERS
-from app.models import Case
+from app.models import Action, Case
 
 
 def make_case(
@@ -41,6 +41,7 @@ def make_case(
         status=status,
         assigned_to=assigned_to,
         assigned_engineer=engineer,
+        actions=[Action(action="case.created", actor="analyst-user")],
         created_at=created,
         updated_at=created,
     )
@@ -118,6 +119,15 @@ def test_list_items_expose_id_title_priority_status_and_assignee(client) -> None
     assert by_id[OPEN_HIGH]["status"] == "open"
     assert by_id[OPEN_HIGH]["assigned_engineer"]["id"] == "maya-chen"
     assert by_id[OPEN_LOW]["assigned_engineer"] is None
+
+
+def test_admin_can_list_case_created_by_another_user(seeded_repo, signed_token_headers) -> None:
+    response = TestClient(main.app).get("/cases", headers=signed_token_headers("admin"))
+
+    assert response.status_code == 200
+    case = next(item for item in response.json() if item["id"] == OPEN_HIGH)
+    assert case["actions"][0]["action"] == "case.created"
+    assert case["actions"][0]["actor"] == "analyst-user"
 
 
 def test_get_case_returns_details_for_a_selected_case(client) -> None:
