@@ -1,0 +1,276 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Shared Fargate service, discovery, and logging for ReTedAI.
+
+Parameters:
+  ClusterName:
+    Type: String
+  ApplicationSubnetIds:
+    Type: CommaDelimitedList
+  TaskSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+  CloudMapNamespaceId:
+    Type: String
+  ServiceName:
+    Type: String
+    AllowedValues: [kong, web, auth, case, ai, knowledge]
+  Image:
+    Type: String
+  ContainerPort:
+    Type: Number
+  Cpu:
+    Type: String
+  Memory:
+    Type: String
+  CloudMapNamespaceName:
+    Type: String
+    Default: retedai.local
+  VpcResolverAddress:
+    Type: String
+    Default: ''
+  KeycloakUrl:
+    Type: String
+    Default: ''
+  KeycloakIssuer:
+    Type: String
+    Default: ''
+  KeycloakRealm:
+    Type: String
+    Default: ''
+  KeycloakClientId:
+    Type: String
+    Default: ''
+  DatabaseUrlSecretArn:
+    Type: String
+    Default: ''
+  OpenAiApiKeySecretArn:
+    Type: String
+    Default: ''
+  AnthropicApiKeySecretArn:
+    Type: String
+    Default: ''
+  KnowledgeCacheUrlSecretArn:
+    Type: String
+    Default: ''
+
+Conditions:
+  IsKong: !Equals [!Ref ServiceName, kong]
+  IsWeb: !Equals [!Ref ServiceName, web]
+  IsAi: !Equals [!Ref ServiceName, ai]
+  IsKnowledge: !Equals [!Ref ServiceName, knowledge]
+  IsGatewayOrWeb: !Or [!Condition IsKong, !Condition IsWeb]
+  UsesKeycloak: !Not [!Condition IsGatewayOrWeb]
+  CallsCase: !Or [!Condition IsGatewayOrWeb, !Condition IsAi, !Condition IsKnowledge]
+  CallsKnowledge: !Or [!Condition IsGatewayOrWeb, !Condition IsAi]
+  HasDatabaseUrl: !Not [!Equals [!Ref DatabaseUrlSecretArn, '']]
+  HasOpenAiApiKey: !Not [!Equals [!Ref OpenAiApiKeySecretArn, '']]
+  HasAnthropicApiKey: !Not [!Equals [!Ref AnthropicApiKeySecretArn, '']]
+  HasKnowledgeCacheUrl: !Not [!Equals [!Ref KnowledgeCacheUrlSecretArn, '']]
+  HasSecrets: !Or [!Condition HasDatabaseUrl, !Condition HasOpenAiApiKey, !Condition HasAnthropicApiKey, !Condition HasKnowledgeCacheUrl]
+
+Resources:
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 30
+
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies: !If
+        - HasSecrets
+        - - PolicyName: ReadTaskSecrets
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource:
+                    - !If [HasDatabaseUrl, !Ref DatabaseUrlSecretArn, !Ref 'AWS::NoValue']
+                    - !If [HasOpenAiApiKey, !Ref OpenAiApiKeySecretArn, !Ref 'AWS::NoValue']
+                    - !If [HasAnthropicApiKey, !Ref AnthropicApiKeySecretArn, !Ref 'AWS::NoValue']
+                    - !If [HasKnowledgeCacheUrl, !Ref KnowledgeCacheUrlSecretArn, !Ref 'AWS::NoValue']
+        - !Ref AWS::NoValue
+
+  Discovery:
+    Type: AWS::ServiceDiscovery::Service
+    Properties:
+      Name: !Ref ServiceName
+      NamespaceId: !Ref CloudMapNamespaceId
+      DnsConfig:
+        RoutingPolicy: MULTIVALUE
+        DnsRecords:
+          - Type: A
+            TTL: 10
+      HealthCheckCustomConfig:
+        FailureThreshold: 1
+
+  Task:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: !Ref Cpu
+      Memory: !Ref Memory
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      ContainerDefinitions:
+        - Name: !Ref ServiceName
+          Image: !Ref Image
+          Essential: true
+          PortMappings:
+            - ContainerPort: !Ref ContainerPort
+          Environment:
+            - !If
+              - UsesKeycloak
+              - Name: KEYCLOAK_URL
+                Value: !Ref KeycloakUrl
+              - !Ref AWS::NoValue
+            - !If
+              - UsesKeycloak
+              - Name: KEYCLOAK_ISSUER
+                Value: !Ref KeycloakIssuer
+              - !Ref AWS::NoValue
+            - !If
+              - UsesKeycloak
+              - Name: KEYCLOAK_REALM
+                Value: !Ref KeycloakRealm
+              - !Ref AWS::NoValue
+            - !If
+              - UsesKeycloak
+              - Name: KEYCLOAK_CLIENT_ID
+                Value: !Ref KeycloakClientId
+              - !Ref AWS::NoValue
+            - !If
+              - IsGatewayOrWeb
+              - Name: AUTH_SERVICE_URL
+                Value: !Sub 'http://auth.${CloudMapNamespaceName}:8005'
+              - !Ref AWS::NoValue
+            - !If
+              - CallsCase
+              - Name: CASE_SERVICE_URL
+                Value: !Sub 'http://case.${CloudMapNamespaceName}:8001'
+              - !Ref AWS::NoValue
+            - !If
+              - IsGatewayOrWeb
+              - Name: AI_SERVICE_URL
+                Value: !Sub 'http://ai.${CloudMapNamespaceName}:8002'
+              - !Ref AWS::NoValue
+            - !If
+              - CallsKnowledge
+              - Name: KNOWLEDGE_SERVICE_URL
+                Value: !Sub 'http://knowledge.${CloudMapNamespaceName}:8003'
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: WEB_SERVICE_URL
+                Value: !Sub 'http://web.${CloudMapNamespaceName}:3000'
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_DATABASE
+                Value: 'off'
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_ADMIN_LISTEN
+                Value: 'off'
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_DNS_RESOLVER
+                Value: !Ref VpcResolverAddress
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_DNS_ORDER
+                Value: 'A,CNAME,LAST'
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_PROXY_ACCESS_LOG
+                Value: /dev/stdout
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_PROXY_ERROR_LOG
+                Value: /dev/stderr
+              - !Ref AWS::NoValue
+          Secrets: !If
+            - HasSecrets
+            -
+              - !If
+                - HasDatabaseUrl
+                - Name: DATABASE_URL
+                  ValueFrom: !Ref DatabaseUrlSecretArn
+                - !Ref AWS::NoValue
+              - !If
+                - HasOpenAiApiKey
+                - Name: OPENAI_API_KEY
+                  ValueFrom: !Ref OpenAiApiKeySecretArn
+                - !Ref AWS::NoValue
+              - !If
+                - HasAnthropicApiKey
+                - Name: ANTHROPIC_API_KEY
+                  ValueFrom: !Ref AnthropicApiKeySecretArn
+                - !Ref AWS::NoValue
+              - !If
+                - HasKnowledgeCacheUrl
+                - Name: KNOWLEDGE_CACHE_URL
+                  ValueFrom: !Ref KnowledgeCacheUrlSecretArn
+                - !Ref AWS::NoValue
+            - !Ref AWS::NoValue
+          HealthCheck:
+            Command: !If
+              - IsKong
+              - [CMD, kong, health]
+              - !If
+                - IsWeb
+                - - CMD
+                  - node
+                  - -e
+                  - !Sub "fetch('http://localhost:${ContainerPort}').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
+                - - CMD
+                  - python
+                  - -c
+                  - !Sub "import urllib.request; urllib.request.urlopen('http://localhost:${ContainerPort}/health')"
+            Interval: 10
+            Timeout: !If [IsKong, 5, 3]
+            Retries: 5
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  Service:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref ClusterName
+      TaskDefinition: !Ref Task
+      LaunchType: FARGATE
+      # New services start with one task. Task 7 owns scaling after creation.
+      HealthCheckGracePeriodSeconds: 50
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: !Ref ApplicationSubnetIds
+          SecurityGroups:
+            - !Ref TaskSecurityGroupId
+      ServiceRegistries:
+        - RegistryArn: !GetAtt Discovery.Arn
+
+Outputs:
+  ServiceName:
+    Value: !GetAtt Service.Name
