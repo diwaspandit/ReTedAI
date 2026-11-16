@@ -1,0 +1,208 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: ReTedAI ECS cluster and application services on Fargate.
+
+Parameters:
+  ApplicationSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+  TaskSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+  CloudMapNamespaceId:
+    Type: String
+
+  CloudMapNamespaceName:
+    Type: String
+    Default: retedai.local
+  VpcResolverAddress:
+    Type: String
+    Description: VPC DNS resolver address for Kong.
+  KongImage:
+    Type: String
+    Description: ECR image URI for kong.
+  WebImage:
+    Type: String
+    Description: ECR image URI for web.
+  AuthImage:
+    Type: String
+    Description: ECR image URI for auth.
+  AiImage:
+    Type: String
+    Description: ECR image URI for ai.
+  KnowledgeImage:
+    Type: String
+    Description: ECR image URI for knowledge.
+  AuthDatabaseUrlSecretArn:
+    Type: String
+    Description: ARN of the auth database URL secret from the RDS stack.
+  AiDatabaseUrlSecretArn:
+    Type: String
+    Description: ARN of the ai database URL secret from the RDS stack.
+  KnowledgeDatabaseUrlSecretArn:
+    Type: String
+    Description: ARN of the knowledge database URL secret from the RDS stack.
+  OpenAiApiKeySecretArn:
+    Type: String
+    Default: ''
+    Description: Optional Secrets Manager ARN for OPENAI_API_KEY.
+  AnthropicApiKeySecretArn:
+    Type: String
+    Default: ''
+    Description: Optional Secrets Manager ARN for ANTHROPIC_API_KEY.
+  KnowledgeCacheUrlSecretArn:
+    Type: String
+    Default: ''
+    Description: Optional Secrets Manager ARN for KNOWLEDGE_CACHE_URL.
+  CaseImage:
+    Type: String
+    Description: ECR image URI for the Case service.
+  CaseDatabaseUrlSecretArn:
+    Type: String
+    Description: ARN of the Case database URL secret from the RDS stack.
+  KeycloakUrl:
+    Type: String
+  KeycloakIssuer:
+    Type: String
+  KeycloakRealm:
+    Type: String
+    Default: retedai
+  KeycloakClientId:
+    Type: String
+    Default: retedai-web
+
+Resources:
+  Cluster:
+    Type: AWS::ECS::Cluster
+
+  KongStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ecs-service.yaml
+      Parameters:
+        ClusterName: !Ref Cluster
+        ApplicationSubnetIds: !Join [',', !Ref ApplicationSubnetIds]
+        TaskSecurityGroupId: !Ref TaskSecurityGroupId
+        CloudMapNamespaceId: !Ref CloudMapNamespaceId
+        ServiceName: kong
+        Image: !Ref KongImage
+        ContainerPort: '8000'
+        Cpu: '256'
+        Memory: '512'
+        CloudMapNamespaceName: !Ref CloudMapNamespaceName
+        VpcResolverAddress: !Ref VpcResolverAddress
+
+  WebStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ecs-service.yaml
+      Parameters:
+        ClusterName: !Ref Cluster
+        ApplicationSubnetIds: !Join [',', !Ref ApplicationSubnetIds]
+        TaskSecurityGroupId: !Ref TaskSecurityGroupId
+        CloudMapNamespaceId: !Ref CloudMapNamespaceId
+        ServiceName: web
+        Image: !Ref WebImage
+        ContainerPort: '3000'
+        Cpu: '512'
+        Memory: '1024'
+        CloudMapNamespaceName: !Ref CloudMapNamespaceName
+
+  AuthStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ecs-service.yaml
+      Parameters:
+        ClusterName: !Ref Cluster
+        ApplicationSubnetIds: !Join [',', !Ref ApplicationSubnetIds]
+        TaskSecurityGroupId: !Ref TaskSecurityGroupId
+        CloudMapNamespaceId: !Ref CloudMapNamespaceId
+        ServiceName: auth
+        Image: !Ref AuthImage
+        ContainerPort: '8005'
+        Cpu: '256'
+        Memory: '512'
+        KeycloakUrl: !Ref KeycloakUrl
+        KeycloakIssuer: !Ref KeycloakIssuer
+        KeycloakRealm: !Ref KeycloakRealm
+        KeycloakClientId: !Ref KeycloakClientId
+        DatabaseUrlSecretArn: !Ref AuthDatabaseUrlSecretArn
+
+  CaseStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ecs-service.yaml
+      Parameters:
+        ClusterName: !Ref Cluster
+        ApplicationSubnetIds: !Join [',', !Ref ApplicationSubnetIds]
+        TaskSecurityGroupId: !Ref TaskSecurityGroupId
+        CloudMapNamespaceId: !Ref CloudMapNamespaceId
+        ServiceName: case
+        Image: !Ref CaseImage
+        ContainerPort: '8001'
+        Cpu: '256'
+        Memory: '512'
+        KeycloakUrl: !Ref KeycloakUrl
+        KeycloakIssuer: !Ref KeycloakIssuer
+        KeycloakRealm: !Ref KeycloakRealm
+        KeycloakClientId: !Ref KeycloakClientId
+        DatabaseUrlSecretArn: !Ref CaseDatabaseUrlSecretArn
+
+  AiStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ecs-service.yaml
+      Parameters:
+        ClusterName: !Ref Cluster
+        ApplicationSubnetIds: !Join [',', !Ref ApplicationSubnetIds]
+        TaskSecurityGroupId: !Ref TaskSecurityGroupId
+        CloudMapNamespaceId: !Ref CloudMapNamespaceId
+        ServiceName: ai
+        Image: !Ref AiImage
+        ContainerPort: '8002'
+        Cpu: '1024'
+        Memory: '2048'
+        CloudMapNamespaceName: !Ref CloudMapNamespaceName
+        KeycloakUrl: !Ref KeycloakUrl
+        KeycloakIssuer: !Ref KeycloakIssuer
+        KeycloakRealm: !Ref KeycloakRealm
+        KeycloakClientId: !Ref KeycloakClientId
+        DatabaseUrlSecretArn: !Ref AiDatabaseUrlSecretArn
+        OpenAiApiKeySecretArn: !Ref OpenAiApiKeySecretArn
+        AnthropicApiKeySecretArn: !Ref AnthropicApiKeySecretArn
+
+  KnowledgeStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ecs-service.yaml
+      Parameters:
+        ClusterName: !Ref Cluster
+        ApplicationSubnetIds: !Join [',', !Ref ApplicationSubnetIds]
+        TaskSecurityGroupId: !Ref TaskSecurityGroupId
+        CloudMapNamespaceId: !Ref CloudMapNamespaceId
+        ServiceName: knowledge
+        Image: !Ref KnowledgeImage
+        ContainerPort: '8003'
+        Cpu: '512'
+        Memory: '1024'
+        CloudMapNamespaceName: !Ref CloudMapNamespaceName
+        KeycloakUrl: !Ref KeycloakUrl
+        KeycloakIssuer: !Ref KeycloakIssuer
+        KeycloakRealm: !Ref KeycloakRealm
+        KeycloakClientId: !Ref KeycloakClientId
+        DatabaseUrlSecretArn: !Ref KnowledgeDatabaseUrlSecretArn
+        OpenAiApiKeySecretArn: !Ref OpenAiApiKeySecretArn
+        KnowledgeCacheUrlSecretArn: !Ref KnowledgeCacheUrlSecretArn
+
+Outputs:
+  ClusterName:
+    Value: !Ref Cluster
+  KongServiceName:
+    Value: !GetAtt KongStack.Outputs.ServiceName
+  WebServiceName:
+    Value: !GetAtt WebStack.Outputs.ServiceName
+  AuthServiceName:
+    Value: !GetAtt AuthStack.Outputs.ServiceName
+  CaseServiceName:
+    Value: !GetAtt CaseStack.Outputs.ServiceName
+  AiServiceName:
+    Value: !GetAtt AiStack.Outputs.ServiceName
+  KnowledgeServiceName:
+    Value: !GetAtt KnowledgeStack.Outputs.ServiceName
