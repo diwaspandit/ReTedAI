@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -80,6 +80,36 @@ describe("AI analysis panel", () => {
       expect.objectContaining({ cache: "no-store" }),
     );
     expect(fetchMock.mock.calls[0][0]).not.toMatch(/\/analyze|\/approve|automation/i);
+  });
+
+  it("reloads saved analysis with its original timestamp when reopening the same case without taking other actions", async () => {
+    queueResponse(SAVED_ANALYSIS_URL(CASE_ID), "GET", Response.json(savedAnalysis));
+    const { unmount } = render(<AIAnalysisPanel caseId={CASE_ID} />);
+    const originalTimestamp = new Date(savedAnalysis.generated_at).toLocaleString();
+
+    expect(await screen.findByText("Review the latest deployment.")).toBeInTheDocument();
+    const firstTimestamp = screen.getByText(/Last analyzed:/).querySelector("time");
+    expect(firstTimestamp).toHaveAttribute("dateTime", savedAnalysis.generated_at);
+    expect(firstTimestamp).toHaveTextContent(originalTimestamp);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(screen.queryByText("Review the latest deployment.")).not.toBeInTheDocument();
+
+    queueResponse(SAVED_ANALYSIS_URL(CASE_ID), "GET", Response.json(savedAnalysis));
+    render(<AIAnalysisPanel caseId={CASE_ID} />);
+
+    expect(await screen.findByText("Review the latest deployment.")).toBeInTheDocument();
+    const reopenedTimestamp = screen.getByText(/Last analyzed:/).querySelector("time");
+    expect(reopenedTimestamp).toHaveAttribute("dateTime", savedAnalysis.generated_at);
+    expect(reopenedTimestamp).toHaveTextContent(originalTimestamp);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map(([url, init]) =>
+      requestKey(String(url), init?.method ?? "GET"),
+    )).toEqual([
+      requestKey(SAVED_ANALYSIS_URL(CASE_ID), "GET"),
+      requestKey(SAVED_ANALYSIS_URL(CASE_ID), "GET"),
+    ]);
   });
 
   it("identifies local fallback guidance distinctly", async () => {
@@ -219,7 +249,8 @@ describe("AI analysis panel", () => {
     );
   });
 
-  it("displays returned causes and troubleshooting steps", async () => {
+  it("displays returned causes, numbered steps in order, and the generation timestamp", async () => {
+    const generatedAt = "2026-02-03T12:34:56Z";
     queueMissingAnalysis();
     queueResponse(
       ANALYZE_URL(CASE_ID),
@@ -235,6 +266,7 @@ describe("AI analysis panel", () => {
           { step: 2, text: "Check upstream service health." },
         ],
         sources: ["runbook-1"],
+        generated_at: generatedAt,
       }),
     );
     render(<AIAnalysisPanel caseId={CASE_ID} />);
@@ -244,8 +276,19 @@ describe("AI analysis panel", () => {
 
     expect(await screen.findByText("A recent deployment changed a dependency.")).toBeInTheDocument();
     expect(screen.getByText("The upstream service is unavailable.")).toBeInTheDocument();
-    expect(screen.getByText("Review the latest deployment.")).toBeInTheDocument();
-    expect(screen.getByText("Check upstream service health.")).toBeInTheDocument();
+    const recommendationList = screen.getByText("Review the latest deployment.").closest("ol");
+    expect(recommendationList).toBeInTheDocument();
+    const steps = within(recommendationList!).getAllByRole("listitem");
+    expect(steps.map((step) => step.textContent)).toEqual([
+      "Review the latest deployment.",
+      "Check upstream service health.",
+    ]);
+    expect(steps[0]).toHaveAttribute("value", "1");
+    expect(steps[1]).toHaveAttribute("value", "2");
+
+    const timestamp = screen.getByText(/Last analyzed:/).querySelector("time");
+    expect(timestamp).toHaveAttribute("dateTime", generatedAt);
+    expect(timestamp).toHaveTextContent(new Date(generatedAt).toLocaleString());
   });
 
   it("keeps the previous saved analysis visible when regeneration fails", async () => {
