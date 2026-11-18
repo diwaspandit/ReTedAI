@@ -1,11 +1,14 @@
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
-COPY requirements.txt .
+# Built from the repository root so that shared/ is inside the build context
+# (docker-compose.yml sets context: . and dockerfile: services/auth/Dockerfile).
+COPY services/auth/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app ./app
-COPY tests ./tests
-COPY pytest.ini .
+COPY shared ./shared
+COPY services/auth/app ./app
+COPY services/auth/tests ./tests
+COPY services/auth/pytest.ini .
 RUN useradd --create-home appuser
 USER appuser
 EXPOSE 8005

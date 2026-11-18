@@ -14,7 +14,9 @@ from uuid import uuid4
 
 import pytest
 
-from app import auth, db, llm, rag
+from shared import auth
+
+from app import db, llm, rag
 from app.schemas import AnalysisResult
 
 pytestmark = [

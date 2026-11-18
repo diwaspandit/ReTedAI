@@ -1,7 +1,13 @@
 """Keycloak access-token verification (SCRUM-53).
 
-Copied on purpose into services/{auth,case,ai,knowledge}/app/auth.py because services
-must not import each other. Keep every copy identical; services/auth is the source of truth.
+The one implementation, shared by auth, case, ai and knowledge (SCRUM-78). It was copied
+into each service until services/{auth,case,ai,knowledge}/app/auth.py became re-export
+shims over this module: a service importing it is importing shared infrastructure, never
+another service's package.
+
+Nothing service-specific belongs here. Only cross-cutting infrastructure that every
+service must apply identically, so that one change cannot leave two services disagreeing
+about who a caller is.
 """
 
 import logging

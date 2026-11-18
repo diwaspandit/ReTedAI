@@ -5,7 +5,8 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .auth import CurrentUser, get_current_user
+from shared.auth import CurrentUser, get_current_user
+
 from .case_client import CaseNotFound, CaseServiceUnavailable, DownstreamAuthError, fetch_case
 from .db import AnalysisStoreUnavailable, get_latest_analysis
 from .llm import AnalysisProviderError

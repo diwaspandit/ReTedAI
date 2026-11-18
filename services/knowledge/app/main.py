@@ -5,8 +5,9 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, s
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from shared.auth import CurrentUser, get_current_user, require_roles
+
 from . import cache
-from .auth import CurrentUser, get_current_user, require_roles
 from .case_client import CaseNotFound, CaseServiceUnavailable, DownstreamAuthError, fetch_case
 from .db import SEARCH_LIMIT, KnowledgeStoreUnavailable, Ranking, repository
 from .embeddings import EmbeddingUnavailable

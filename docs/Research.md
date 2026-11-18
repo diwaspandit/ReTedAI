@@ -103,7 +103,7 @@ docker compose run --rm knowledge python -m pytest -q
 Run a service image with no Compose dependencies when testing its standalone starter behavior:
 
 ```bash
-docker build -t retedai-case ./services/case
+docker build -t retedai-case -f services/case/Dockerfile .
 docker run --rm -p 8001:8001 retedai-case
 ```
 

@@ -7,7 +7,8 @@ from pydantic import BaseModel
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
-from .auth import CurrentUser
+from shared.auth import CurrentUser
+
 from .models import Action, Case, Engineer
 from .schemas import ApproveCaseRequest, CreateCaseRequest
 

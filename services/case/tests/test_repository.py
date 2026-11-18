@@ -18,7 +18,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.auth import CurrentUser
+from shared.auth import CurrentUser
 from app.db import CaseRepository
 from app.schemas import CreateCaseRequest
 from fakes import MemoryCaseRepository

@@ -4,8 +4,9 @@ from uuid import UUID, uuid4
 from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from shared.auth import CurrentUser, get_current_user, require_roles
+
 from .db import AVAILABLE_ENGINEERS, repository
-from .auth import CurrentUser, get_current_user, require_roles
 from .events import emit_case_created
 from .models import Case, Engineer
 from .schemas import (

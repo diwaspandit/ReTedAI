@@ -70,7 +70,10 @@ services:
 
   auth:
     <<: *service-defaults
-    build: ./services/auth
+    # Context is the repository root so that shared/ is reachable from the Dockerfile.
+    build:
+      context: .
+      dockerfile: services/auth/Dockerfile
     ports:
       - "8005:8005"
     environment:
@@ -90,7 +93,9 @@ services:
 
   case:
     <<: *service-defaults
-    build: ./services/case
+    build:
+      context: .
+      dockerfile: services/case/Dockerfile
     ports:
       - "8001:8001"
     environment:
@@ -110,7 +115,9 @@ services:
 
   ai:
     <<: *service-defaults
-    build: ./services/ai
+    build:
+      context: .
+      dockerfile: services/ai/Dockerfile
     ports:
       - "8002:8002"
     environment:
@@ -138,7 +145,9 @@ services:
 
   knowledge:
     <<: *service-defaults
-    build: ./services/knowledge
+    build:
+      context: .
+      dockerfile: services/knowledge/Dockerfile
     ports:
       - "8003:8003"
     environment:

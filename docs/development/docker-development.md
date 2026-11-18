@@ -37,9 +37,12 @@ Compose automatically starts declared dependencies:
 To prove that a service's starter image boots without dependencies, run its image directly:
 
 ```bash
-docker build -t retedai-case ./services/case
+docker build -t retedai-case -f services/case/Dockerfile .
 docker run --rm -p 8001:8001 retedai-case
 ```
+
+The build context is the repository root, not the service directory, because every service
+image also needs `shared/` (SCRUM-78).
 
 Use `retedai-ai:8002`, `retedai-knowledge:8003`, or `retedai-auth:8005` for the other services. The AI service falls back locally when no model key or knowledge service is available. Auth starts with development token issuance disabled unless `AUTH_MODE=development`. Case, auth, and knowledge use in-memory repositories until PostgreSQL persistence is implemented.
 

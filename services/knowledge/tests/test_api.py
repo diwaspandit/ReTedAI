@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
 from app import main
-from app.auth import CurrentUser, TokenVerifier, get_current_user, get_verifier
+from shared.auth import CurrentUser, TokenVerifier, get_current_user, get_verifier
 from app.db import KnowledgeStoreUnavailable
 from app.models import Document, SearchResult
 

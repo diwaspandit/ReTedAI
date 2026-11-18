@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
 from app import main
-from app.auth import TokenVerifier, get_verifier
+from shared.auth import TokenVerifier, get_verifier
 from fakes import MemoryCaseRepository
 
 

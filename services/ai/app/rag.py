@@ -3,7 +3,8 @@ from uuid import UUID
 
 import httpx
 
-from .auth import CurrentUser
+from shared.auth import CurrentUser
+
 from .case_client import DownstreamAuthError, fetch_case
 from .db import save_analysis
 from .llm import call_llm, call_openai_analysis
