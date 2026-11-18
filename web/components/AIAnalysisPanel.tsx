@@ -50,7 +50,25 @@ async function readErrorMessage(response: Response): Promise<string> {
   return `Analysis failed (HTTP ${response.status}). Please try again.`;
 }
 
-export function AIAnalysisPanel({ caseId }: { caseId: string }) {
+/**
+ * The recommended steps as a starting point for a resolution (SCRUM-78). Numbered the
+ * way they are displayed, so what lands in the field is what the engineer just read.
+ */
+function asResolutionDraft(analysis: AnalysisResponse): string {
+  return analysis.recommendations.map((recommendation) => `${recommendation.step}. ${recommendation.text}`).join("\n");
+}
+
+type AIAnalysisPanelProps = {
+  caseId: string;
+  /**
+   * Offered only when the page can receive a draft. An AI recommendation is never a
+   * confirmed solution: this hands editable text to the resolution field and the
+   * engineer still has to confirm it by saving.
+   */
+  onUseSuggestion?: (text: string) => void;
+};
+
+export function AIAnalysisPanel({ caseId, onUseSuggestion }: AIAnalysisPanelProps) {
   const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
   const [isLoadingSaved, setIsLoadingSaved] = useState(true);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -248,6 +266,16 @@ export function AIAnalysisPanel({ caseId }: { caseId: string }) {
                 <li key={recommendation.step} value={recommendation.step}>{recommendation.text}</li>
               ))}
             </ol>
+            {onUseSuggestion && analysis.recommendations.length > 0 && (
+              <div className="analysisActions">
+                <button type="button" onClick={() => onUseSuggestion(asResolutionDraft(analysis))}>
+                  Use as draft resolution
+                </button>
+                <span className="muted">
+                  Copies these steps into the resolution field to edit. Nothing is confirmed until you save the case.
+                </span>
+              </div>
+            )}
           </div>
         </div>
       )}
