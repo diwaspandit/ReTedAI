@@ -141,3 +141,59 @@ describe("proxy authorization", () => {
     expect(forwardedAuthorization()).toBe(authorization);
   });
 });
+
+describe.each([
+  ["GET", "analysis", getAnalysis],
+  ["POST", "analyze", postAnalyze],
+] as const)("AI %s /%s proxy errors", (method, action, handler) => {
+  it.each([
+    [401, "Invalid or expired token"],
+    [403, "Not allowed by a downstream service"],
+    [404, "Case not found"],
+    [502, "A new AI analysis could not be generated"],
+    [503, "Analysis store is unavailable"],
+    [504, "Gateway timeout"],
+  ])("preserves upstream HTTP %i and its JSON error body", async (status, detail) => {
+    fetchMock.mockResolvedValueOnce(Response.json({ detail }, { status }));
+
+    const response = await handler(request(`http://localhost/api/ai/cases/case-123/${action}`, {
+      method,
+    }), { params: Promise.resolve({ id: "case-123" }) });
+
+    expect(response.status).toBe(status);
+    expect(response.headers.get("content-type")).toContain("application/json");
+    expect(await response.json()).toEqual({ detail });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toMatch(new RegExp(`/cases/case-123/${action}$`));
+    expect(init.method ?? "GET").toBe(method);
+  });
+
+  it("preserves non-JSON upstream errors", async () => {
+    const body = "<html><body>Upstream temporarily unavailable</body></html>";
+    fetchMock.mockResolvedValueOnce(new Response(body, {
+      status: 502,
+      headers: { "content-type": "text/html" },
+    }));
+
+    const response = await handler(request(`http://localhost/api/ai/cases/case-123/${action}`, {
+      method,
+    }), { params: Promise.resolve({ id: "case-123" }) });
+
+    expect(response.status).toBe(502);
+    expect(response.headers.get("content-type")).toBe("text/html");
+    expect(await response.text()).toBe(body);
+  });
+
+  it("returns a safe 503 response when the upstream connection fails", async () => {
+    fetchMock.mockRejectedValueOnce(new Error("private upstream connection details"));
+
+    const response = await handler(request(`http://localhost/api/ai/cases/case-123/${action}`, {
+      method,
+    }), { params: Promise.resolve({ id: "case-123" }) });
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ detail: "Analysis service is unavailable" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
