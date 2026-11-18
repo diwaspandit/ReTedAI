@@ -94,10 +94,12 @@ Parameters:
 
   BackupRetentionDays:
     Type: Number
-    Default: 7
+    Default: 1
     MinValue: 1
     MaxValue: 35
-    Description: Number of days to retain automated RDS backups.
+    Description: >-
+      Number of days to retain automated RDS backups. The one-day default is
+      compatible with AWS Free plan accounts; paid plans can increase it.
 
   DeletionProtectionEnabled:
     Type: String
