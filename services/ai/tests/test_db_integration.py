@@ -8,11 +8,13 @@ import json
 import os
 import sys
 from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 
-from app import db
+from app import auth, db, llm, rag
 from app.schemas import AnalysisResult
 
 pytestmark = [
@@ -33,6 +35,40 @@ def run_database(coroutine):
     """Use Psycopg's supported event loop for async database tests on Windows."""
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     return asyncio.run(coroutine, loop_factory=loop_factory)
+
+
+@pytest.fixture
+def analysis_store():
+    """Give the additional scenarios unique rows and close each async pool on its loop."""
+    psycopg = pytest.importorskip("psycopg")
+    requested_by = f"integration-{uuid4().hex}"
+
+    def run(coroutine):
+        async def run_and_close_pool():
+            try:
+                return await coroutine
+            finally:
+                if db._pool is not None:
+                    await db._pool.close()
+                    db._pool = None
+
+        return run_database(run_and_close_pool())
+
+    try:
+        yield SimpleNamespace(
+            case_id=uuid4(),
+            requested_by=requested_by,
+            run=run,
+            result=AnalysisResult(
+                causes=["The original saved cause."],
+                recommendations=[{"step": 1, "text": "Review the saved finding."}],
+            ),
+        )
+    finally:
+        with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
+            connection.execute(
+                "DELETE FROM ai_svc.analyses WHERE requested_by = %s", (requested_by,)
+            )
 
 
 def test_save_analysis_persists_correct_case_id() -> None:
@@ -277,3 +313,65 @@ def test_analyses_are_isolated_by_case() -> None:
                 "DELETE FROM ai_svc.analyses WHERE requested_by = %s",
                 (requested_by,),
             )
+
+
+def test_get_latest_analysis_returns_none_for_case_without_saved_runs(analysis_store) -> None:
+    async def save_another_case_and_retrieve_missing_case():
+        await db.save_analysis(
+            uuid4(), analysis_store.requested_by, analysis_store.result, [], "test-model"
+        )
+        return await db.get_latest_analysis(analysis_store.case_id)
+
+    assert analysis_store.run(save_another_case_and_retrieve_missing_case()) is None
+
+
+@pytest.mark.parametrize("failure", ["provider", "database"])
+def test_failed_regeneration_preserves_previous_saved_analysis(
+    analysis_store, monkeypatch, failure
+) -> None:
+    monkeypatch.setattr(rag, "fetch_case", AsyncMock(return_value={
+        "title": "Checkout latency",
+        "description": "Requests are slow",
+        "priority": "high",
+        "status": "open",
+    }))
+    monkeypatch.setattr(rag, "search_case_knowledge", AsyncMock(return_value=([], [])))
+    provider = AsyncMock(return_value=(
+        AnalysisResult(
+            causes=["An unsuccessful replacement."],
+            recommendations=[{"step": 1, "text": "This run must not be persisted."}],
+        ),
+        "",  # A real database check rejects the missing model name.
+    ))
+    if failure == "provider":
+        provider.side_effect = llm.AnalysisProviderError("provider unavailable")
+    monkeypatch.setattr(rag, "call_openai_analysis", provider)
+    save = AsyncMock(wraps=db.save_analysis)
+    monkeypatch.setattr(rag, "save_analysis", save)
+    user = auth.CurrentUser(id=analysis_store.requested_by, roles=["analyst"], token="test-token")
+
+    async def save_attempt_failed_run_and_retrieve():
+        original = await db.save_analysis(
+            analysis_store.case_id, analysis_store.requested_by,
+            analysis_store.result, ["original-runbook"], "original-model",
+        )
+        expected_error = llm.AnalysisProviderError if failure == "provider" else db.AnalysisStoreUnavailable
+        with pytest.raises(expected_error):
+            await rag.analyze_case(analysis_store.case_id, user)
+        return original, await db.get_latest_analysis(analysis_store.case_id)
+
+    original, retrieved = analysis_store.run(save_attempt_failed_run_and_retrieve())
+
+    assert retrieved == original  # Includes unchanged content, sources, model, and timestamp.
+    provider.assert_awaited_once()
+    if failure == "provider":
+        save.assert_not_called()
+    else:
+        save.assert_awaited_once()
+    psycopg = pytest.importorskip("psycopg")
+    with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
+        count = connection.execute(
+            "SELECT COUNT(*) FROM ai_svc.analyses WHERE case_id = %s",
+            (analysis_store.case_id,),
+        ).fetchone()[0]
+    assert count == 1
