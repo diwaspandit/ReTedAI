@@ -153,6 +153,7 @@ def test_analyze_case_returns_structured_result(analysis_api, monkeypatch) -> No
 
     async def fake_fetch_case(case_id, authorization):
         assert case_id == CASE_ID
+        assert authorization == "Bearer test-token"
         return {
             "title": "Checkout latency",
             "description": "Requests are slow",
@@ -227,6 +228,8 @@ def test_analyze_case_returns_bad_gateway_for_provider_error(
         }
 
     async def fake_search_case_knowledge(case_id, authorization):
+        assert case_id == CASE_ID
+        assert authorization == "Bearer test-token"
         return [], []
 
     class FakeResponses:
@@ -365,6 +368,8 @@ def test_analyze_case_returns_bad_gateway_for_malformed_openai_response(
         }
 
     async def fake_search_case_knowledge(case_id, authorization):
+        assert case_id == CASE_ID
+        assert authorization == "Bearer test-token"
         return [], []
 
     class FakeResponses:
