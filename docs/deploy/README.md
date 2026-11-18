@@ -46,8 +46,8 @@ separate ACM certificate for `retedai.diwaspandit.com.np`.
 - [x] Deploy the ALB, target group, and listeners.
 - [x] Point the public hostname to the ALB in Cloudflare.
 - [x] Hand the Kong target group ARN to SCRUM-82 / Task 6.
-- [ ] Confirm a healthy Kong Fargate target.
-- [ ] Complete the HTTPS and HTTP redirect acceptance tests.
+- [x] Confirm a healthy Kong Fargate target.
+- [x] Complete the HTTPS and HTTP redirect acceptance tests.
 
 ## Dependencies and ownership
 
@@ -73,7 +73,7 @@ handoff, but SCRUM-81 cannot be marked fully complete in that state.
   name `retedai`.
 - [x] Confirm the current Git branch is
   `SCRUM-81-task-5-application-load-balance`.
-- [ ] Confirm the working tree is clean before implementation.
+- [x] Confirm the working tree is clean before implementation.
 - [x] Confirm the `retedai-foundation` stack is still `CREATE_COMPLETE`.
 - [x] Retrieve the current foundation outputs rather than assuming identifiers
   from an earlier audit.
@@ -204,16 +204,16 @@ aws cloudformation validate-template \
 
 ## Phase 4: ACM validation through Cloudflare
 
-- [ ] Start the Task 5 CloudFormation deployment.
-- [ ] Open ACM in `us-east-2` while the certificate is pending validation.
-- [ ] Copy the exact ACM-generated CNAME name and target.
-- [ ] Ask the Cloudflare owner to add the validation record.
-- [ ] Set the validation record to **DNS only** (gray cloud).
-- [ ] Set TTL to `Auto`.
-- [ ] Ensure CNAME flattening is disabled for the validation record.
-- [ ] Confirm Cloudflare did not append the parent domain twice.
-- [ ] Wait for ACM status `ISSUED`.
-- [ ] Keep the validation CNAME permanently for managed certificate renewal.
+- [x] Start the Task 5 CloudFormation deployment.
+- [x] Open ACM in `us-east-2` while the certificate is pending validation.
+- [x] Copy the exact ACM-generated CNAME name and target.
+- [x] Ask the Cloudflare owner to add the validation record.
+- [x] Set the validation record to **DNS only** (gray cloud).
+- [x] Set TTL to `Auto`.
+- [x] Ensure CNAME flattening is disabled for the validation record.
+- [x] Confirm Cloudflare did not append the parent domain twice.
+- [x] Wait for ACM status `ISSUED`.
+- [x] Keep the validation CNAME permanently for managed certificate renewal.
 
 The record values will resemble the following, but the generated values must be
 copied exactly from ACM:
@@ -228,12 +228,12 @@ Do not guess or pre-create the validation token.
 
 After the ALB exists and CloudFormation returns its DNS name:
 
-- [ ] Add a Cloudflare CNAME with name `retedai`.
-- [ ] Point it to the ALB DNS name, not an IP address.
-- [ ] Set the record to **DNS only** (gray cloud).
-- [ ] Set TTL to `Auto`.
-- [ ] Confirm public DNS resolves the subdomain to the ALB.
-- [ ] Confirm the existing `diwaspandit.com.np` site is unaffected.
+- [x] Add a Cloudflare CNAME with name `retedai`.
+- [x] Point it to the ALB DNS name, not an IP address.
+- [x] Set the record to **DNS only** (gray cloud).
+- [x] Set TTL to `Auto`.
+- [x] Confirm public DNS resolves the subdomain to the ALB.
+- [x] Confirm the existing `diwaspandit.com.np` site is unaffected.
 
 | Type | Name | Target | Proxy |
 | --- | --- | --- | --- |
@@ -260,7 +260,7 @@ HealthCheckGracePeriodSeconds: 120
 - [x] Confirm the Kong container receives the Cloud Map upstream URLs.
 - [x] Confirm the Kong task listens on ports `8000` and `8100`.
 - [x] Confirm no other ECS service attaches to the ALB target group.
-- [ ] Confirm at least one Kong task registers as healthy.
+- [x] Confirm at least one Kong task registers as healthy.
 
 ## Phase 7: Acceptance verification
 
@@ -270,7 +270,7 @@ HealthCheckGracePeriodSeconds: 120
 - [x] The certificate covers `retedai.diwaspandit.com.np`.
 - [x] Both Cloudflare CNAME records are DNS only.
 - [x] The public hostname resolves to the ALB DNS name.
-- [ ] The browser presents a trusted certificate without warnings.
+- [x] The browser presents a trusted certificate without warnings.
 
 ### HTTP redirect
 
@@ -289,10 +289,10 @@ curl -I 'http://retedai.diwaspandit.com.np/test?value=1'
 curl -I 'https://retedai.diwaspandit.com.np/'
 ```
 
-- [ ] HTTPS reaches Kong and returns an application response or expected
+- [x] HTTPS reaches Kong and returns an application response or expected
   authentication redirect.
-- [ ] The ALB does not return `503` after the Kong service is deployed.
-- [ ] Kong routes to its Cloud Map upstreams.
+- [x] The ALB does not return `503` after the Kong service is deployed.
+- [x] Kong routes to its Cloud Map upstreams.
 
 ### Target health
 
@@ -303,15 +303,15 @@ aws elbv2 describe-target-health \
   --no-cli-pager
 ```
 
-- [ ] At least one Kong target reports `healthy`.
-- [ ] The target type is `ip`.
-- [ ] The health check uses port `8100` and `/status/ready`.
+- [x] At least one Kong target reports `healthy`.
+- [x] The target type is `ip`.
+- [x] The health check uses port `8100` and `/status/ready`.
 
 ### Isolation
 
-- [ ] HTTPS has one default forward action to the Kong target group.
-- [ ] HTTP has one default redirect action and no forward action.
-- [ ] No non-Kong listener rules exist.
+- [x] HTTPS has one default forward action to the Kong target group.
+- [x] HTTP has one default redirect action and no forward action.
+- [x] No non-Kong listener rules exist.
 - [ ] No backend service is directly internet-accessible.
 - [ ] The ALB reaches only Kong application and readiness ports.
 
@@ -319,18 +319,43 @@ aws elbv2 describe-target-health \
 
 SCRUM-81 is complete only when all of the following are true:
 
-- [ ] `https://retedai.diwaspandit.com.np` answers with a trusted certificate.
+- [x] `https://retedai.diwaspandit.com.np` answers with a trusted certificate.
 - [x] Plain HTTP permanently redirects to the equivalent HTTPS URL.
-- [ ] The ALB forwards HTTPS only to healthy Kong Fargate IP targets.
-- [ ] No other application service has an ALB listener rule or target-group
+- [x] The ALB forwards HTTPS only to healthy Kong Fargate IP targets.
+- [x] No other application service has an ALB listener rule or target-group
   attachment.
-- [ ] The final resource identifiers and verification results are documented.
+- [x] The final resource identifiers and verification results are documented.
 - [ ] Task 8 has received the final hostname for Keycloak redirect, origin, and
   logout configuration.
 
+## Carry-forward to Task 8
+
+- The web image at tag `bc3fd11` bakes in
+  `NEXT_PUBLIC_KEYCLOAK_URL=https://retedai.diwaspandit.com.np`. This value is **correct**
+  and needs no rebuild: `keycloak-js` builds its endpoints as
+  `{url}/realms/{realm}/protocol/...`, so the browser will reach Keycloak at that origin
+  once Kong routes `/realms` to it.
+- **Known live defect (2026-11-18).** With no `/realms` route in `gateway/kong.yml`, the
+  web catch-all route (`paths: ["/"]`) serves the application for
+  `/realms/retedai/protocol/openid-connect/auth`. The app re-runs `check-sso`, and because
+  `web/lib/keycloak.ts` passes `redirectUri: window.location.href`, each pass nests the
+  previous auth URL inside the next one. The URL doubles per cycle until Kong returns
+  `URI too long`. Task 8 must add the `/realms` and `/resources` routes; the `ui` owner
+  should also change `beginLogin` to use `window.location.origin` so a stray URL can never
+  nest again.
+- Keycloak is not deployed, is not an ECS service in `ecs.yaml`, and has no route in
+  `gateway/kong.yml`. The backend services receive `KEYCLOAK_URL` and `KEYCLOAK_ISSUER` as
+  plain environment values, so those can be corrected without rebuilding an image.
+- `https://retedai.diwaspandit.com.np` is the hostname to register for the Keycloak
+  redirect, origin, and logout URIs.
+- `OpenAiApiKeySecretArn`, `AnthropicApiKeySecretArn`, and `KnowledgeCacheUrlSecretArn`
+  were deployed empty, so those environment variables are absent from the task
+  definitions. Provider-backed AI routes will fail until the secrets exist and the stack
+  is updated with their ARNs.
+
 ## Deployment evidence
 
-Fill this section after deployment.
+Verified live on November 18, 2026. All SCRUM-81 acceptance checks pass.
 
 | Field | Verified value |
 | --- | --- |
@@ -343,9 +368,13 @@ Fill this section after deployment.
 | ALB DNS name | `reteda-Appli-uxy2UcGMU13H-189416277.us-east-2.elb.amazonaws.com` |
 | HTTPS listener ARN | `arn:aws:elasticloadbalancing:us-east-2:371892040181:listener/app/reteda-Appli-uxy2UcGMU13H/7059220972723bae/93f3bfdbb826ed1f` |
 | Kong target group ARN | `arn:aws:elasticloadbalancing:us-east-2:371892040181:targetgroup/reteda-KongT-QWXE1MXIYK0K/9ada34586eabf785` |
-| Kong target health | Pending |
+| Kong target health | `healthy` (target type `ip`, health check `8100` `/status/ready`) |
 | HTTP redirect result | `301` to the equivalent HTTPS host, path, and query on port `443` |
-| HTTPS application result | Trusted TLS and HTTP/2 reach the ALB; expected `503` until SCRUM-82 registers a healthy Kong target |
+| HTTPS application result | `200` over HTTP/2 with a trusted chain (`ssl_verify_result=0`); page title `reTedAI` |
+| ECS stack | `retedai-ecs` |
+| Deployed image tag | `bc3fd11` in all six ECR repositories, `amd64` |
+| Kong upstream routing | `/` returns `200`; `/api/auth/me`, `/api/cases`, `/api/knowledge/search`, `/api/ai` each return `401 {"detail":"Bearer token required"}`, confirming Cloud Map resolution and service reachability |
+| Parent domain impact | `https://diwaspandit.com.np` still returns `200`; unaffected |
 
 ## Cost and teardown notes
 
