@@ -148,6 +148,11 @@ Resources:
               - !Ref AWS::NoValue
           Environment:
             - !If
+              - IsWeb
+              - Name: HOSTNAME
+                Value: '0.0.0.0'
+              - !Ref AWS::NoValue
+            - !If
               - UsesKeycloak
               - Name: KEYCLOAK_URL
                 Value: !Ref KeycloakUrl
@@ -260,7 +265,7 @@ Resources:
                 - - CMD
                   - node
                   - -e
-                  - !Sub "fetch('http://localhost:${ContainerPort}').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
+                  - !Sub "fetch('http://127.0.0.1:${ContainerPort}').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
                 - - CMD
                   - python
                   - -c
