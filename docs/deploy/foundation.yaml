@@ -431,16 +431,6 @@ Resources:
       ToPort: 3000
       SourceSecurityGroupId: !Ref TaskSecurityGroup
 
-  TaskSelfIngressRabbitMq:
-    Type: AWS::EC2::SecurityGroupIngress
-    Properties:
-      Description: RabbitMQ AMQP traffic between ReTedAI tasks
-      GroupId: !Ref TaskSecurityGroup
-      IpProtocol: tcp
-      FromPort: 5672
-      ToPort: 5672
-      SourceSecurityGroupId: !Ref TaskSecurityGroup
-
   TaskSelfIngressServices:
     Type: AWS::EC2::SecurityGroupIngress
     Properties:
