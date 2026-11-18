@@ -23,6 +23,17 @@ CREATE TABLE IF NOT EXISTS knowledge_svc.documents (
 CREATE INDEX IF NOT EXISTS idx_documents_search
     ON knowledge_svc.documents USING GIN (search_tsv);
 
+-- A document's source is its identity (SCRUM-78): importing the same resolved case twice
+-- must update the one document, never add a second. The service upserts on this pair,
+-- and this index is what makes that an impossibility rather than a convention, including
+-- when two imports race. Runbooks and docs with no source_ref are not constrained.
+--
+-- If this fails with a uniqueness violation, the database already holds duplicates from
+-- before the upsert existed. That is a decision about which copy to keep, so it is left
+-- to a human rather than resolved here by deleting rows.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_source_identity
+    ON knowledge_svc.documents (source_type, source_ref) WHERE source_ref IS NOT NULL;
+
 -- Smaller pieces of each document; holds the vector half of hybrid search.
 CREATE TABLE IF NOT EXISTS knowledge_svc.chunks (
     id          UUID PRIMARY KEY,

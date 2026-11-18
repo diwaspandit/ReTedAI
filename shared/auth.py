@@ -13,7 +13,7 @@ about who a caller is.
 import logging
 import os
 from functools import cache
-from typing import Any, Callable, Literal, get_args
+from typing import Any, Callable, Iterable, Literal, get_args
 
 import jwt
 from fastapi import Depends, HTTPException
@@ -48,10 +48,20 @@ def _unauthorized(detail: str) -> HTTPException:
 
 
 class TokenVerifier:
-    def __init__(self, *, issuer: str, audience: str, get_signing_key: Callable[[str], Any]) -> None:
+    def __init__(
+        self,
+        *,
+        issuer: str,
+        audience: str,
+        get_signing_key: Callable[[str], Any],
+        allowed_clients: Iterable[str] | None = None,
+    ) -> None:
         self._issuer = issuer
         self._audience = audience
         self._get_signing_key = get_signing_key
+        # Which clients may have been issued the token. Defaults to the audience alone,
+        # which is every caller that reaches a service through the web app.
+        self._allowed_clients = frozenset(allowed_clients) if allowed_clients else frozenset({audience})
 
     def verify(self, token: str) -> dict[str, Any]:
         try:
@@ -72,8 +82,14 @@ class TokenVerifier:
             raise _unauthorized("Invalid or expired token") from error
 
         # Keycloak's ID token shares iss, aud and azp; "typ" is what tells them apart.
-        if claims.get("typ") != "Bearer" or claims.get("azp") != self._audience:
-            logger.warning("Rejected bearer token: not an access token for this client")
+        #
+        # azp names the client the token was issued to, and no protocol mapper can
+        # change it, so a service calling with its own client-credentials token is a
+        # different azp even when an audience mapper puts this service's audience in
+        # aud (SCRUM-78). Hence a set, not one id. Tokens still have to carry the
+        # configured audience, so widening this does not widen who may call.
+        if claims.get("typ") != "Bearer" or claims.get("azp") not in self._allowed_clients:
+            logger.warning("Rejected bearer token: not an access token for an accepted client")
             raise _unauthorized("Invalid or expired token")
         return claims
 
@@ -86,10 +102,16 @@ def get_verifier() -> TokenVerifier:
     jwks = jwt.PyJWKClient(
         f"{keycloak_url}/realms/{realm}/protocol/openid-connect/certs", cache_keys=True, timeout=3
     )
+    audience = os.getenv("KEYCLOAK_CLIENT_ID") or "retedai-web"
+    # Comma-separated client ids this service accepts tokens from, the audience alone by
+    # default. A service needs its own client listed here to call as itself.
+    configured = os.getenv("KEYCLOAK_ALLOWED_CLIENTS") or ""
+    allowed = {name.strip() for name in configured.split(",") if name.strip()} or {audience}
     return TokenVerifier(
         issuer=os.getenv("KEYCLOAK_ISSUER") or f"http://localhost:8180/realms/{realm}",
-        audience=os.getenv("KEYCLOAK_CLIENT_ID") or "retedai-web",
+        audience=audience,
         get_signing_key=lambda token: jwks.get_signing_key_from_jwt(token).key,
+        allowed_clients=allowed,
     )
 
 

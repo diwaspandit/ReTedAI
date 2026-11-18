@@ -161,6 +161,11 @@ services:
       KEYCLOAK_URL: ${KEYCLOAK_URL:-http://keycloak:8080}
       KEYCLOAK_REALM: ${KEYCLOAK_REALM:-retedai}
       KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-retedai-web}
+      # The Case service imports resolved cases as itself, so its client id is accepted
+      # here as well as the web app's (SCRUM-78). Tokens must still carry
+      # KEYCLOAK_CLIENT_ID in aud, so this does not widen who may call.
+      KEYCLOAK_ALLOWED_CLIENTS: >-
+        ${KEYCLOAK_ALLOWED_CLIENTS:-${KEYCLOAK_CLIENT_ID:-retedai-web},${KEYCLOAK_SYNC_CLIENT_ID:-retedai-case-sync}}
       KEYCLOAK_ISSUER: "${KEYCLOAK_ISSUER:-http://localhost:${KEYCLOAK_PORT:-8180}/realms/${KEYCLOAK_REALM:-retedai}}"
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       CASE_SERVICE_URL: "${CASE_SERVICE_URL:-http://case:8001}"
