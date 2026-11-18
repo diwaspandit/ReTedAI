@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -82,6 +82,36 @@ describe("AI analysis panel", () => {
     expect(fetchMock.mock.calls[0][0]).not.toMatch(/\/analyze|\/approve|automation/i);
   });
 
+  it("reloads saved analysis with its original timestamp when reopening the same case without taking other actions", async () => {
+    queueResponse(SAVED_ANALYSIS_URL(CASE_ID), "GET", Response.json(savedAnalysis));
+    const { unmount } = render(<AIAnalysisPanel caseId={CASE_ID} />);
+    const originalTimestamp = new Date(savedAnalysis.generated_at).toLocaleString();
+
+    expect(await screen.findByText("Review the latest deployment.")).toBeInTheDocument();
+    const firstTimestamp = screen.getByText(/Last analyzed:/).querySelector("time");
+    expect(firstTimestamp).toHaveAttribute("dateTime", savedAnalysis.generated_at);
+    expect(firstTimestamp).toHaveTextContent(originalTimestamp);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(screen.queryByText("Review the latest deployment.")).not.toBeInTheDocument();
+
+    queueResponse(SAVED_ANALYSIS_URL(CASE_ID), "GET", Response.json(savedAnalysis));
+    render(<AIAnalysisPanel caseId={CASE_ID} />);
+
+    expect(await screen.findByText("Review the latest deployment.")).toBeInTheDocument();
+    const reopenedTimestamp = screen.getByText(/Last analyzed:/).querySelector("time");
+    expect(reopenedTimestamp).toHaveAttribute("dateTime", savedAnalysis.generated_at);
+    expect(reopenedTimestamp).toHaveTextContent(originalTimestamp);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map(([url, init]) =>
+      requestKey(String(url), init?.method ?? "GET"),
+    )).toEqual([
+      requestKey(SAVED_ANALYSIS_URL(CASE_ID), "GET"),
+      requestKey(SAVED_ANALYSIS_URL(CASE_ID), "GET"),
+    ]);
+  });
+
   it("identifies local fallback guidance distinctly", async () => {
     queueResponse(
       SAVED_ANALYSIS_URL(CASE_ID),
@@ -139,6 +169,67 @@ describe("AI analysis panel", () => {
     );
     expect(screen.getByRole("button", { name: "Retry loading saved analysis" })).toBeInTheDocument();
     expect(screen.queryByText(/No analysis yet/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      "forbidden access",
+      () => Promise.resolve(Response.json(savedAnalysis, { status: 403 })),
+      "You do not have permission to view this case's saved analysis.",
+    ],
+    [
+      "a missing case",
+      () => Promise.resolve(Response.json(
+        { ...savedAnalysis, detail: "Case not found" },
+        { status: 404 },
+      )),
+      "This case could not be found.",
+    ],
+    [
+      "a network failure",
+      () => Promise.reject(new Error("private network details")),
+      "Could not reach the saved-analysis service. Please try again.",
+    ],
+    [
+      "invalid JSON",
+      () => Promise.resolve(new Response("not JSON")),
+      "The saved-analysis service returned an invalid response. Please try again.",
+    ],
+    [
+      "invalid analysis data",
+      () => Promise.resolve(Response.json({
+        ...savedAnalysis,
+        recommendations: [{ step: "one", text: "Review the latest deployment." }],
+      })),
+      "The saved-analysis service returned an invalid response. Please try again.",
+    ],
+    [
+      "an invalid timestamp",
+      () => Promise.resolve(Response.json({ ...savedAnalysis, generated_at: "not a date" })),
+      "The saved-analysis service returned an invalid response. Please try again.",
+    ],
+    [
+      "the wrong case ID",
+      () => Promise.resolve(Response.json({ ...savedAnalysis, case_id: OTHER_CASE_ID })),
+      "The saved-analysis service returned an invalid response. Please try again.",
+    ],
+  ] as const)("shows a saved-analysis error for %s without displaying analysis or taking other actions", async (_scenario, response, message) => {
+    queueResponse(SAVED_ANALYSIS_URL(CASE_ID), "GET", response);
+    render(<AIAnalysisPanel caseId={CASE_ID} />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(message);
+    expect(alert).not.toHaveTextContent("private network details");
+    expect(screen.getByRole("button", { name: "Retry loading saved analysis" })).toBeInTheDocument();
+    expect(screen.queryByText(/No analysis yet/)).not.toBeInTheDocument();
+    expect(screen.queryByText("A recent deployment changed a dependency.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Review the latest deployment.")).not.toBeInTheDocument();
+    expect(screen.queryByText("AI-generated recommendations — unverified")).not.toBeInTheDocument();
+    expect(screen.queryByText("Generic local guidance — not AI generated")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Last analyzed:/)).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.map(([url, init]) =>
+      requestKey(String(url), init?.method ?? "GET"),
+    )).toEqual([requestKey(SAVED_ANALYSIS_URL(CASE_ID), "GET")]);
   });
 
   it("does not apply a late retrieval response after switching cases", async () => {
@@ -219,7 +310,8 @@ describe("AI analysis panel", () => {
     );
   });
 
-  it("displays returned causes and troubleshooting steps", async () => {
+  it("displays returned causes, numbered steps in order, and the generation timestamp", async () => {
+    const generatedAt = "2026-02-03T12:34:56Z";
     queueMissingAnalysis();
     queueResponse(
       ANALYZE_URL(CASE_ID),
@@ -235,6 +327,7 @@ describe("AI analysis panel", () => {
           { step: 2, text: "Check upstream service health." },
         ],
         sources: ["runbook-1"],
+        generated_at: generatedAt,
       }),
     );
     render(<AIAnalysisPanel caseId={CASE_ID} />);
@@ -244,8 +337,75 @@ describe("AI analysis panel", () => {
 
     expect(await screen.findByText("A recent deployment changed a dependency.")).toBeInTheDocument();
     expect(screen.getByText("The upstream service is unavailable.")).toBeInTheDocument();
+    const recommendationList = screen.getByText("Review the latest deployment.").closest("ol");
+    expect(recommendationList).toBeInTheDocument();
+    const steps = within(recommendationList!).getAllByRole("listitem");
+    expect(steps.map((step) => step.textContent)).toEqual([
+      "Review the latest deployment.",
+      "Check upstream service health.",
+    ]);
+    expect(steps[0]).toHaveAttribute("value", "1");
+    expect(steps[1]).toHaveAttribute("value", "2");
+
+    const timestamp = screen.getByText(/Last analyzed:/).querySelector("time");
+    expect(timestamp).toHaveAttribute("dateTime", generatedAt);
+    expect(timestamp).toHaveTextContent(new Date(generatedAt).toLocaleString());
+  });
+
+  it("disables regeneration while keeping the saved analysis visible, then replaces it after success", async () => {
+    const regeneratedAnalysis = {
+      ...savedAnalysis,
+      causes: ["An upstream service is unavailable."],
+      recommendations: [{ step: 1, text: "Restore the upstream service." }],
+      generated_at: "2026-02-03T12:34:56Z",
+    };
+    queueResponse(SAVED_ANALYSIS_URL(CASE_ID), "GET", Response.json(savedAnalysis));
+    let resolveGeneration!: (response: Response) => void;
+    queueResponse(
+      ANALYZE_URL(CASE_ID),
+      "POST",
+      () => new Promise<Response>((resolve) => {
+        resolveGeneration = resolve;
+      }),
+    );
+    render(<AIAnalysisPanel caseId={CASE_ID} />);
+    const user = userEvent.setup();
+
+    const regenerateButton = await screen.findByRole("button", { name: "Re-analyze" });
+    expect(regenerateButton).toBeEnabled();
+    await user.click(regenerateButton);
+    await waitFor(() => expect(resolveGeneration).toBeTypeOf("function"));
+
+    const generatingButton = screen.getByRole("button", { name: "Generating analysis…" });
+    expect(generatingButton).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("Generating analysis…");
+    expect(screen.getByText("A recent deployment changed a dependency.")).toBeInTheDocument();
     expect(screen.getByText("Review the latest deployment.")).toBeInTheDocument();
-    expect(screen.getByText("Check upstream service health.")).toBeInTheDocument();
+    const savedTimestamp = screen.getByText(/Last analyzed:/).querySelector("time");
+    expect(savedTimestamp).toHaveAttribute("dateTime", savedAnalysis.generated_at);
+    expect(savedTimestamp).toHaveTextContent(new Date(savedAnalysis.generated_at).toLocaleString());
+    expect(screen.queryByText("Restore the upstream service.")).not.toBeInTheDocument();
+
+    await user.click(generatingButton);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    resolveGeneration(Response.json(regeneratedAnalysis));
+
+    expect(await screen.findByText("Restore the upstream service.")).toBeInTheDocument();
+    expect(screen.getByText("An upstream service is unavailable.")).toBeInTheDocument();
+    expect(screen.queryByText("A recent deployment changed a dependency.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Review the latest deployment.")).not.toBeInTheDocument();
+    const updatedTimestamp = screen.getByText(/Last analyzed:/).querySelector("time");
+    expect(updatedTimestamp).toHaveAttribute("dateTime", regeneratedAnalysis.generated_at);
+    expect(updatedTimestamp).toHaveTextContent(new Date(regeneratedAnalysis.generated_at).toLocaleString());
+    expect(screen.getByRole("button", { name: "Re-analyze" })).toBeEnabled();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.map(([url, init]) =>
+      requestKey(String(url), init?.method ?? "GET"),
+    )).toEqual([
+      requestKey(SAVED_ANALYSIS_URL(CASE_ID), "GET"),
+      requestKey(ANALYZE_URL(CASE_ID), "POST"),
+    ]);
   });
 
   it("keeps the previous saved analysis visible when regeneration fails", async () => {
