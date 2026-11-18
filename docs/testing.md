@@ -16,7 +16,7 @@ or newer. Install dependencies if they are not already available.
 ```bash
 cd web
 npm ci
-npm test -- tests/diagnosis-panel-analysis.test.tsx tests/case-detail-analysis.test.tsx
+npm test -- tests/diagnosis-panel-analysis.test.tsx tests/case-detail-analysis.test.tsx tests/proxy-authorization.test.ts tests/authenticated-fetch.test.ts
 ```
 
 ```bash
@@ -39,7 +39,7 @@ username or port if needed. Never use the regular application database.
 
 Only `db/init/04_ai_svc.sql` is needed: it creates the AI schema, table,
 index, constraints, and triggers. No other schema scripts, extensions, seed
-data, or migrations are needed for these five tests.
+data, or migrations are needed for these eight tests.
 
 ```powershell
 $testDatabase = "retedai_ai_test_$([guid]::NewGuid().ToString('N'))"
@@ -69,7 +69,7 @@ finally {
 ```
 
 The fixture temporarily maps `TEST_DATABASE_URL` to `DATABASE_URL`; do not
-edit `.env`. Without `TEST_DATABASE_URL`, all five integration tests skip.
+edit `.env`. Without `TEST_DATABASE_URL`, all eight integration tests skip.
 Tests remove their own rows; the separate database remains for inspection.
 
 On Windows, Psycopg's async connections require `SelectorEventLoop` rather
@@ -99,6 +99,20 @@ in the agent session; the regular database was not used.
 The **5 AI database integration tests passed separately** on Windows using
 a dedicated PostgreSQL test database through `TEST_DATABASE_URL`, as reported
 by the developer after the Windows event-loop fix.
+
+## SCRUM-51 rebase validation
+
+SCRUM-51 combines its API, proxy, navigation, and failure-path tests with the
+SCRUM-46 coverage already on `deploy`. Keep the `TEST_DATABASE_URL` isolation
+and Windows event-loop setup described above.
+
+After resolving the overlap on 2026-11-18, `npm test` in `web` reported
+**126 passed and 1 expected failure** (the existing `it.fails` case-creation
+test). The full AI suite reported **62 passed**, including all **8 PostgreSQL
+integration tests**. `tsc --noEmit --incremental false` also passed. AI tests
+ran from a temporary current-source copy in the existing container against a
+disposable database; both temporary resources were removed. Other backend
+suites, the production build, and full-stack smoke checks were not rerun.
 
 ## SCRUM-56 authentication and approval coverage
 
