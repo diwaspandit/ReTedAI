@@ -9,7 +9,7 @@ from psycopg_pool import ConnectionPool
 
 from shared.auth import CurrentUser
 
-from .models import Action, Case, Engineer
+from .models import Action, Case, Engineer, KnowledgeSyncState
 from .schemas import ApproveCaseRequest, CreateCaseRequest
 
 
@@ -34,14 +34,22 @@ class CaseRepository:
             )
         return self._pool
 
-    def _case_from_row(self, row: dict, actions: list[dict]) -> Case:
+    def _case_from_row(self, row: dict, actions: list[dict], sync: dict | None = None) -> Case:
         return Case(
+            knowledge_sync=(
+                KnowledgeSyncState(
+                    operation=sync["operation"], status=sync["status"], attempts=sync["attempts"]
+                )
+                if sync is not None
+                else None
+            ),
             id=str(row["id"]),
             title=row["title"],
             description=row["description"],
             priority=row["priority"],
             status=row["status"],
             diagnosis=row["diagnosis"],
+            resolution=row.get("resolution"),
             assigned_to=row.get("assigned_to"),
             assigned_at=row.get("assigned_at"),
             assigned_engineer=next(
@@ -76,7 +84,8 @@ class CaseRepository:
             params.append(priority)
 
         query = """
-            SELECT id, title, description, priority, status, diagnosis, assigned_to, assigned_at, created_at, updated_at
+            SELECT id, title, description, priority, status, diagnosis, resolution,
+                   assigned_to, assigned_at, created_at, updated_at
             FROM case_svc.cases
         """
         if conditions:
@@ -92,11 +101,26 @@ class CaseRepository:
                 ORDER BY created_at ASC
                 """
             ).fetchall()
+            # The newest sync per case, so a list can show which cases are still
+            # waiting on the knowledge base (SCRUM-78).
+            syncs = connection.execute(
+                """
+                SELECT DISTINCT ON (case_id) case_id, operation, status, attempts
+                FROM case_svc.knowledge_syncs
+                ORDER BY case_id, created_at DESC
+                """
+            ).fetchall()
 
         actions_by_case: dict[UUID, list[dict]] = {}
         for action in actions:
             actions_by_case.setdefault(action["case_id"], []).append(action)
-        return [self._case_from_row(row, actions_by_case.get(row["id"], [])) for row in rows]
+        sync_by_case = {sync["case_id"]: sync for sync in syncs}
+        return [
+            self._case_from_row(
+                row, actions_by_case.get(row["id"], []), sync_by_case.get(row["id"])
+            )
+            for row in rows
+        ]
 
     def get(self, case_id: str) -> Case | None:
         try:
@@ -107,7 +131,8 @@ class CaseRepository:
         with self._get_pool().connection() as connection:
             row = connection.execute(
                 """
-                SELECT id, title, description, priority, status, diagnosis, assigned_to, assigned_at, created_at, updated_at
+                SELECT id, title, description, priority, status, diagnosis, resolution,
+                   assigned_to, assigned_at, created_at, updated_at
                 FROM case_svc.cases
                 WHERE id = %s
                 """,
@@ -124,8 +149,18 @@ class CaseRepository:
                 """,
                 (parsed_case_id,),
             ).fetchall()
+            sync = connection.execute(
+                """
+                SELECT operation, status, attempts
+                FROM case_svc.knowledge_syncs
+                WHERE case_id = %s
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (parsed_case_id,),
+            ).fetchone()
 
-        return self._case_from_row(row, actions)
+        return self._case_from_row(row, actions, sync)
 
     def engineers(self) -> list[Engineer]:
         return AVAILABLE_ENGINEERS.copy()

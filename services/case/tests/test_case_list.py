@@ -275,7 +275,15 @@ def test_patch_updates_case_and_list_shows_new_priority(monkeypatch, seeded_repo
     connection = MagicMock()
     pool = MagicMock()
     pool.connection.return_value.__enter__.return_value = connection
-    connection.execute.return_value.fetchone.return_value = {"id": UUID(OPEN_LOW)}
+    # The handler reads the stored case before writing (SCRUM-78), so the fake row
+    # carries the columns that read selects.
+    connection.execute.return_value.fetchone.return_value = {
+        "id": UUID(OPEN_LOW),
+        "title": "Seeded case",
+        "description": "A seeded case description with enough detail.",
+        "status": "open",
+        "resolution": None,
+    }
     monkeypatch.setattr(seeded_repo, "_get_pool", lambda: pool, raising=False)
 
     def updated_get(case_id: str) -> Case | None:

@@ -104,6 +104,12 @@ services:
       KEYCLOAK_REALM: ${KEYCLOAK_REALM:-retedai}
       KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-retedai-web}
       KEYCLOAK_ISSUER: "${KEYCLOAK_ISSUER:-http://localhost:${KEYCLOAK_PORT:-8180}/realms/${KEYCLOAK_REALM:-retedai}}"
+      # Mirrors resolved cases into the knowledge base (SCRUM-78). No depends_on for
+      # knowledge on purpose: a failed sync stays pending and is retried, so the Case
+      # service must start and resolve cases whether or not knowledge is up.
+      KNOWLEDGE_SERVICE_URL: "${KNOWLEDGE_SERVICE_URL:-http://knowledge:8003}"
+      KEYCLOAK_SYNC_CLIENT_ID: ${KEYCLOAK_SYNC_CLIENT_ID:-retedai-case-sync}
+      KEYCLOAK_SYNC_CLIENT_SECRET: ${KEYCLOAK_SYNC_CLIENT_SECRET:-retedai-case-sync-dev-secret}
     depends_on:
       db:
         condition: service_healthy
