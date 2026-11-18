@@ -38,6 +38,31 @@ Parameters:
     Default: 50
     MinValue: 0
     MaxValue: 2147483647
+  AutoScalingMinCapacity:
+    Type: Number
+    MinValue: 1
+    MaxValue: 10
+    Description: Minimum number of tasks maintained by Application Auto Scaling.
+  AutoScalingMaxCapacity:
+    Type: Number
+    MinValue: 1
+    MaxValue: 10
+    Description: Maximum number of tasks allowed by Application Auto Scaling.
+  AutoScalingCpuTarget:
+    Type: Number
+    MinValue: 1
+    MaxValue: 100
+    Description: Average ECS service CPU utilization target percentage.
+  AutoScalingScaleOutCooldown:
+    Type: Number
+    MinValue: 0
+    MaxValue: 3600
+    Description: Cooldown period in seconds after a scale-out activity.
+  AutoScalingScaleInCooldown:
+    Type: Number
+    MinValue: 0
+    MaxValue: 3600
+    Description: Cooldown period in seconds after a scale-in activity.
   KeycloakUrl:
     Type: String
     Default: ''
@@ -286,7 +311,7 @@ Resources:
       Cluster: !Ref ClusterName
       TaskDefinition: !Ref Task
       LaunchType: FARGATE
-      # New services start with one task. Task 7 owns scaling after creation.
+      # DesiredCount is intentionally omitted. Application Auto Scaling owns it.
       HealthCheckGracePeriodSeconds: !Ref HealthCheckGracePeriodSeconds
       DeploymentConfiguration:
         MinimumHealthyPercent: 100
@@ -305,6 +330,29 @@ Resources:
             - !Ref TaskSecurityGroupId
       ServiceRegistries:
         - RegistryArn: !GetAtt Discovery.Arn
+
+  ScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Properties:
+      MinCapacity: !Ref AutoScalingMinCapacity
+      MaxCapacity: !Ref AutoScalingMaxCapacity
+      ResourceId: !Join ['/', [service, !Ref ClusterName, !GetAtt Service.Name]]
+      RoleARN: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/ecs.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ECSService
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+
+  CpuTargetTrackingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub '${ServiceName}-cpu-target-tracking'
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref ScalableTarget
+      TargetTrackingScalingPolicyConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ECSServiceAverageCPUUtilization
+        ScaleInCooldown: !Ref AutoScalingScaleInCooldown
+        ScaleOutCooldown: !Ref AutoScalingScaleOutCooldown
+        TargetValue: !Ref AutoScalingCpuTarget
 
 Outputs:
   ServiceName:
