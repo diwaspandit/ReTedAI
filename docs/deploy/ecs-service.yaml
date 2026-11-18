@@ -27,6 +27,17 @@ Parameters:
   VpcResolverAddress:
     Type: String
     Default: ''
+  TargetGroupArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:[^:]+:elasticloadbalancing:[^:]+:[0-9]{12}:targetgroup/.+$'
+    ConstraintDescription: Must be empty or an Elastic Load Balancing target group ARN.
+    Description: Optional ALB target group ARN. The parent stack sets it only for Kong.
+  HealthCheckGracePeriodSeconds:
+    Type: Number
+    Default: 50
+    MinValue: 0
+    MaxValue: 2147483647
   KeycloakUrl:
     Type: String
     Default: ''
@@ -66,6 +77,8 @@ Conditions:
   HasAnthropicApiKey: !Not [!Equals [!Ref AnthropicApiKeySecretArn, '']]
   HasKnowledgeCacheUrl: !Not [!Equals [!Ref KnowledgeCacheUrlSecretArn, '']]
   HasSecrets: !Or [!Condition HasDatabaseUrl, !Condition HasOpenAiApiKey, !Condition HasAnthropicApiKey, !Condition HasKnowledgeCacheUrl]
+  HasTargetGroup: !Not [!Equals [!Ref TargetGroupArn, '']]
+  AttachKongTargetGroup: !And [!Condition IsKong, !Condition HasTargetGroup]
 
 Resources:
   LogGroup:
@@ -127,6 +140,12 @@ Resources:
           Essential: true
           PortMappings:
             - ContainerPort: !Ref ContainerPort
+              Protocol: tcp
+            - !If
+              - IsKong
+              - ContainerPort: 8100
+                Protocol: tcp
+              - !Ref AWS::NoValue
           Environment:
             - !If
               - UsesKeycloak
@@ -182,6 +201,11 @@ Resources:
               - IsKong
               - Name: KONG_ADMIN_LISTEN
                 Value: 'off'
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_STATUS_LISTEN
+                Value: '0.0.0.0:8100'
               - !Ref AWS::NoValue
             - !If
               - IsKong
@@ -258,10 +282,16 @@ Resources:
       TaskDefinition: !Ref Task
       LaunchType: FARGATE
       # New services start with one task. Task 7 owns scaling after creation.
-      HealthCheckGracePeriodSeconds: 50
+      HealthCheckGracePeriodSeconds: !Ref HealthCheckGracePeriodSeconds
       DeploymentConfiguration:
         MinimumHealthyPercent: 100
         MaximumPercent: 200
+      LoadBalancers: !If
+        - AttachKongTargetGroup
+        - - ContainerName: !Ref ServiceName
+            ContainerPort: !Ref ContainerPort
+            TargetGroupArn: !Ref TargetGroupArn
+        - !Ref AWS::NoValue
       NetworkConfiguration:
         AwsvpcConfiguration:
           AssignPublicIp: DISABLED

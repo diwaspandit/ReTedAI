@@ -15,6 +15,14 @@ Parameters:
   VpcResolverAddress:
     Type: String
     Description: VPC DNS resolver address for Kong.
+  KongTargetGroupArn:
+    Type: String
+    MinLength: 1
+    AllowedPattern: '^arn:[^:]+:elasticloadbalancing:[^:]+:[0-9]{12}:targetgroup/.+$'
+    ConstraintDescription: Must be an Elastic Load Balancing target group ARN.
+    Description: >-
+      ARN of the IP target group created by the retedai-alb stack. Only the
+      Kong ECS service is attached to this target group.
   KongImage:
     Type: String
     Description: ECR image URI for kong.
@@ -88,6 +96,8 @@ Resources:
         Memory: '512'
         CloudMapNamespaceName: !Ref CloudMapNamespaceName
         VpcResolverAddress: !Ref VpcResolverAddress
+        TargetGroupArn: !Ref KongTargetGroupArn
+        HealthCheckGracePeriodSeconds: '120'
 
   WebStack:
     Type: AWS::CloudFormation::Stack
@@ -196,6 +206,9 @@ Outputs:
     Value: !Ref Cluster
   KongServiceName:
     Value: !GetAtt KongStack.Outputs.ServiceName
+  KongTargetGroupArn:
+    Description: Target group attached exclusively to the Kong ECS service.
+    Value: !Ref KongTargetGroupArn
   WebServiceName:
     Value: !GetAtt WebStack.Outputs.ServiceName
   AuthServiceName:
