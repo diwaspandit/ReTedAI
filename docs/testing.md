@@ -1,10 +1,104 @@
 # Testing
 
-How to run the suites and how they map to User Story 1's acceptance criteria.
+How to run the suites and review their acceptance-criteria coverage.
 
 The criteria themselves are stated in the test modules' docstrings, and the
 request and response rules live in [api-contracts.md](api-contracts.md). This
 file does not restate either, so there is only ever one copy to keep correct.
+
+## SCRUM-46 AI recommendation review
+
+### Frontend and backend
+
+Run each block from the repository root. Use Node.js with npm and Python 3.12
+or newer. Install dependencies if they are not already available.
+
+```bash
+cd web
+npm ci
+npm test -- tests/diagnosis-panel-analysis.test.tsx tests/case-detail-analysis.test.tsx
+```
+
+```bash
+cd services/ai
+python -m pip install -r requirements.txt
+python -B -m pytest -q tests/test_case_analysis.py tests/test_api.py
+```
+
+These cover recommendation display, navigation, explicit generation, errors,
+saved-analysis retrieval, and preservation after failed regeneration.
+Frontend requests and backend external AI calls are mocked; no provider key
+or paid AI calls are required. Database integration tests call PostgreSQL
+directly and do not call an AI provider.
+
+### Separate PostgreSQL database on Windows
+
+Start the local PostgreSQL service and make `createdb` and `psql` available
+on PATH. From the repository root, run this PowerShell example. Adjust the
+username or port if needed. Never use the regular application database.
+
+Only `db/init/04_ai_svc.sql` is needed: it creates the AI schema, table,
+index, constraints, and triggers. No other schema scripts, extensions, seed
+data, or migrations are needed for these five tests.
+
+```powershell
+$testDatabase = "retedai_ai_test_$([guid]::NewGuid().ToString('N'))"
+$credential = Get-Credential -UserName postgres -Message "Local PostgreSQL credentials"
+$env:PGPASSWORD = $credential.GetNetworkCredential().Password
+try {
+    createdb -h 127.0.0.1 -p 5432 -U postgres $testDatabase
+    if ($LASTEXITCODE -ne 0) { throw "Test database creation failed" }
+
+    psql -h 127.0.0.1 -p 5432 -U postgres -d $testDatabase `
+        -v ON_ERROR_STOP=1 -f .\db\init\04_ai_svc.sql
+    if ($LASTEXITCODE -ne 0) { throw "Test schema setup failed" }
+
+    $env:TEST_DATABASE_URL = "postgresql://postgres@127.0.0.1:5432/$testDatabase"
+    Push-Location .\services\ai
+    try {
+        python -B -m pytest -q -rs tests/test_db_integration.py
+    }
+    finally {
+        Pop-Location
+    }
+}
+finally {
+    Remove-Item Env:TEST_DATABASE_URL, Env:PGPASSWORD -ErrorAction SilentlyContinue
+    $credential = $null
+}
+```
+
+The fixture temporarily maps `TEST_DATABASE_URL` to `DATABASE_URL`; do not
+edit `.env`. Without `TEST_DATABASE_URL`, all five integration tests skip.
+Tests remove their own rows; the separate database remains for inspection.
+
+On Windows, Psycopg's async connections require `SelectorEventLoop` rather
+than the default `ProactorEventLoop`. The test-only `run_database` helper
+selects the supported loop automatically; no production configuration change
+is needed. Run tests from a normal PowerShell terminal if a restricted
+environment prevents Python from opening its local event-loop sockets.
+
+### Results and limits
+
+Full suites ran with `npm test` in `web` and `python -B -m pytest -q -rs`
+in each backend service directory, with no unexpected failures.
+
+| Suite | Passed | Skipped |
+| --- | --- | --- |
+| Frontend | 91 | 0 |
+| AI | 15 | 5 |
+| Auth | 16 | 0 |
+| Case | 120 | 33 |
+| Knowledge | 1 | 1 |
+
+Frontend also reported **1 expected failure**: the existing case-creation
+confirmation test marked `it.fails` in `web/tests/create-case.test.tsx`.
+All **39 skips** were database tests because `TEST_DATABASE_URL` was unset
+in the agent session; the regular database was not used.
+
+The **5 AI database integration tests passed separately** on Windows using
+a dedicated PostgreSQL test database through `TEST_DATABASE_URL`, as reported
+by the developer after the Windows event-loop fix.
 
 ## SCRUM-56 authentication and approval coverage
 
