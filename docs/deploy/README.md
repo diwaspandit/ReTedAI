@@ -45,7 +45,7 @@ separate ACM certificate for `retedai.diwaspandit.com.np`.
 - [x] Request and DNS-validate the ACM certificate.
 - [x] Deploy the ALB, target group, and listeners.
 - [x] Point the public hostname to the ALB in Cloudflare.
-- [ ] Hand the Kong target group ARN to SCRUM-82 / Task 6.
+- [x] Hand the Kong target group ARN to SCRUM-82 / Task 6.
 - [ ] Confirm a healthy Kong Fargate target.
 - [ ] Complete the HTTPS and HTTP redirect acceptance tests.
 
@@ -255,11 +255,11 @@ LoadBalancers:
 HealthCheckGracePeriodSeconds: 120
 ```
 
-- [ ] Provide the Kong target group ARN to the SCRUM-82 owner.
-- [ ] Confirm the Kong container name is exactly `kong`.
-- [ ] Confirm the Kong container receives the Cloud Map upstream URLs.
-- [ ] Confirm the Kong task listens on ports `8000` and `8100`.
-- [ ] Confirm no other ECS service attaches to the ALB target group.
+- [x] Provide the Kong target group ARN to the SCRUM-82 owner.
+- [x] Confirm the Kong container name is exactly `kong`.
+- [x] Confirm the Kong container receives the Cloud Map upstream URLs.
+- [x] Confirm the Kong task listens on ports `8000` and `8100`.
+- [x] Confirm no other ECS service attaches to the ALB target group.
 - [ ] Confirm at least one Kong task registers as healthy.
 
 ## Phase 7: Acceptance verification
