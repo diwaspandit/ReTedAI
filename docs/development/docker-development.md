@@ -80,6 +80,88 @@ Common issues:
 - **Provider requests fail:** leave model keys empty to use the deterministic AI fallback, or verify the relevant key/model variables in `.env`.
 - **Knowledge cache:** Valkey holds only cached case search results and keeps nothing on disk, so restarting it is always safe. List entries with `docker compose exec valkey valkey-cli --scan --pattern 'knowledge:case-search:*'` and empty the cache with `docker compose exec valkey valkey-cli flushdb`. If Valkey is down, case searches still succeed and the knowledge log shows one `Knowledge cache ... failed` warning; the cache is retried after 30 seconds.
 
+## Upgrading an environment you already have
+
+Two of this project's committed files only take effect on an **empty** environment, so
+pulling a branch that changes them is not enough. A fresh clone, or anything after
+`docker compose down --volumes`, needs none of the steps below.
+
+- `db/init/*.sql` runs only when PostgreSQL starts with an empty data directory.
+- `db/keycloak/retedai-realm.json` is imported only when the realm does not exist. The
+  realm lives in the `keycloak` database on the same PostgreSQL instance, so recreating
+  the Keycloak **container** changes nothing: `--import-realm` skips realms that exist.
+
+The quickest route is to start clean, which takes every committed file as the source of
+truth and costs only local demo data:
+
+```bash
+docker compose down --volumes && docker compose up --build -d && python db/seed/load_seed.py
+```
+
+To keep your data instead, apply the changes by hand. The SQL files are written to be
+safe to reapply:
+
+```bash
+docker compose exec -T db psql -U retedai -d retedai -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/03_case_tables.sql
+```
+
+```bash
+docker compose exec -T db psql -U retedai -d retedai -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/05_knowledge_svc.sql
+```
+
+Realm changes have no equivalent reapply, so add them with `kcadm`. These four commands
+create the Case service's own client for knowledge sync (SCRUM-78). The first stores
+credentials inside the container, so the rest reuse them:
+
+```bash
+docker compose exec keycloak /opt/keycloak/bin/kcadm.sh config credentials --server http://localhost:8080 --realm master --user admin --password admin
+```
+
+```bash
+docker compose exec keycloak /opt/keycloak/bin/kcadm.sh create clients -r retedai -s clientId=retedai-case-sync -s enabled=true -s publicClient=false -s secret=retedai-case-sync-dev-secret -s serviceAccountsEnabled=true -s standardFlowEnabled=false -s directAccessGrantsEnabled=false
+```
+
+```bash
+docker compose exec keycloak /opt/keycloak/bin/kcadm.sh create clients/$(docker compose exec -T keycloak /opt/keycloak/bin/kcadm.sh get clients -r retedai -q clientId=retedai-case-sync --fields id --format csv --noquotes | tr -d '\r')/protocol-mappers/models -r retedai -s name=retedai-case-sync-audience -s protocol=openid-connect -s protocolMapper=oidc-audience-mapper -s 'config."included.client.audience"=retedai-web' -s 'config."access.token.claim"=true' -s 'config."id.token.claim"=false'
+```
+
+```bash
+docker compose exec keycloak /opt/keycloak/bin/kcadm.sh add-roles -r retedai --uusername service-account-retedai-case-sync --rolename admin
+```
+
+The audience mapper is not optional. The shared verifier accepts a token only when its
+`azp` is listed in `KEYCLOAK_ALLOWED_CLIENTS` **and** its `aud` carries
+`KEYCLOAK_CLIENT_ID`; `azp` is always the client the token was issued to and no mapper
+can change it, which is why the knowledge service lists both clients.
+
+Finally, copy the new variables into your `.env` from
+[`.env.example`](.env.example): `KNOWLEDGE_SERVICE_URL`, `KEYCLOAK_SYNC_CLIENT_ID`,
+`KEYCLOAK_SYNC_CLIENT_SECRET` and, if you override it, `KEYCLOAK_ALLOWED_CLIENTS`.
+
+To confirm the result, resolve a case and check that its `knowledge_sync` reaches
+`synced` rather than staying `pending` with a `Keycloak returned 401` error.
+
+## Retrying knowledge syncs
+
+Resolving a case queues it for the knowledge base and publishes it in the same request.
+When that fails — the knowledge service is down, the embedding provider is unavailable —
+the case stays resolved and the sync stays pending, to be retried:
+
+```bash
+docker compose run --rm case python -m app.sync_pending
+```
+
+Add `--backfill` to queue every resolved case that already has a confirmed resolution,
+which is what populates the knowledge base for cases resolved before this existed:
+
+```bash
+docker compose run --rm case python -m app.sync_pending --backfill
+```
+
+Both are safe to rerun. A queued row whose resolution has since changed is superseded
+rather than published, so an out-of-date solution never reaches the knowledge base, and
+a row that fails again stays pending for the next run.
+
 ## Stop or reset
 
 Stop containers while preserving PostgreSQL data:
