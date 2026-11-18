@@ -1,0 +1,263 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  ReTedAI demo public entry point. Requests and DNS-validates an ACM
+  certificate, creates an internet-facing Application Load Balancer, redirects
+  HTTP to HTTPS, and forwards HTTPS only to the Kong Fargate target group.
+  Public DNS is managed externally in Cloudflare.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: Public application
+        Parameters:
+          - DomainName
+      - Label:
+          default: Foundation network
+        Parameters:
+          - VpcId
+          - PublicSubnetAId
+          - PublicSubnetBId
+          - AlbSecurityGroupId
+          - TaskSecurityGroupId
+      - Label:
+          default: Naming
+        Parameters:
+          - ProjectName
+          - EnvironmentName
+    ParameterLabels:
+      DomainName:
+        default: Public application hostname
+      AlbSecurityGroupId:
+        default: ALB security group
+      TaskSecurityGroupId:
+        default: ECS task security group
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: retedai
+    AllowedPattern: "^[a-z][a-z0-9-]{1,30}$"
+    Description: Lowercase project identifier used in names and tags.
+
+  EnvironmentName:
+    Type: String
+    Default: demo
+    AllowedValues:
+      - demo
+      - test
+      - development
+    Description: Deployment environment name.
+
+  DomainName:
+    Type: String
+    Default: retedai.diwaspandit.com.np
+    AllowedPattern: >-
+      ^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$
+    ConstraintDescription: Enter a lowercase fully qualified public DNS name.
+    Description: >-
+      Public hostname covered by ACM and pointed to the ALB from Cloudflare.
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC ID from the retedai-foundation stack.
+
+  PublicSubnetAId:
+    Type: AWS::EC2::Subnet::Id
+    Description: First public subnet from the retedai-foundation stack.
+
+  PublicSubnetBId:
+    Type: AWS::EC2::Subnet::Id
+    Description: >-
+      Second public subnet from the retedai-foundation stack, in a different
+      Availability Zone from PublicSubnetAId.
+
+  AlbSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: >-
+      Foundation ALB security group. It already permits public HTTPS and Kong
+      proxy egress on TCP 8000.
+
+  TaskSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: >-
+      Foundation ECS task security group. It already permits Kong proxy
+      traffic on TCP 8000 from the ALB security group.
+
+Resources:
+  ApplicationCertificate:
+    Type: AWS::CertificateManager::Certificate
+    Properties:
+      CertificateExport: DISABLED
+      DomainName: !Ref DomainName
+      KeyAlgorithm: RSA_2048
+      ValidationMethod: DNS
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-certificate"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  AlbPublicHttpIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: HTTP from the internet for permanent HTTPS redirects
+      GroupId: !Ref AlbSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 80
+      ToPort: 80
+      CidrIp: 0.0.0.0/0
+
+  AlbKongReadinessEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      Description: Kong readiness checks from the ALB
+      GroupId: !Ref AlbSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 8100
+      ToPort: 8100
+      DestinationSecurityGroupId: !Ref TaskSecurityGroupId
+
+  TaskKongReadinessIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: Kong readiness checks from the ALB
+      GroupId: !Ref TaskSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 8100
+      ToPort: 8100
+      SourceSecurityGroupId: !Ref AlbSecurityGroupId
+
+  ApplicationLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      IpAddressType: ipv4
+      LoadBalancerAttributes:
+        - Key: deletion_protection.enabled
+          Value: "false"
+        - Key: routing.http.drop_invalid_header_fields.enabled
+          Value: "true"
+      Scheme: internet-facing
+      SecurityGroups:
+        - !Ref AlbSecurityGroupId
+      Subnets:
+        - !Ref PublicSubnetAId
+        - !Ref PublicSubnetBId
+      Type: application
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-alb"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  KongTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      HealthCheckEnabled: true
+      HealthCheckIntervalSeconds: 30
+      HealthCheckPath: /status/ready
+      HealthCheckPort: "8100"
+      HealthCheckProtocol: HTTP
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      Matcher:
+        HttpCode: "200"
+      Port: 8000
+      Protocol: HTTP
+      ProtocolVersion: HTTP1
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: "30"
+      TargetType: ip
+      UnhealthyThresholdCount: 3
+      VpcId: !Ref VpcId
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${EnvironmentName}-kong"
+        - Key: Project
+          Value: ReTedAI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  HttpListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      DefaultActions:
+        - Type: redirect
+          RedirectConfig:
+            Host: "#{host}"
+            Path: "/#{path}"
+            Port: "443"
+            Protocol: HTTPS
+            Query: "#{query}"
+            StatusCode: HTTP_301
+      LoadBalancerArn: !Ref ApplicationLoadBalancer
+      Port: 80
+      Protocol: HTTP
+
+  HttpsListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      Certificates:
+        - CertificateArn: !Ref ApplicationCertificate
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref KongTargetGroup
+      LoadBalancerArn: !Ref ApplicationLoadBalancer
+      Port: 443
+      Protocol: HTTPS
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09
+
+Outputs:
+  StackName:
+    Description: Application Load Balancer CloudFormation stack name.
+    Value: !Ref AWS::StackName
+
+  ApplicationUrl:
+    Description: Public HTTPS URL for ReTedAI.
+    Value: !Sub "https://${DomainName}"
+
+  CertificateArn:
+    Description: ACM certificate ARN for the public hostname.
+    Value: !Ref ApplicationCertificate
+
+  LoadBalancerArn:
+    Description: Internet-facing Application Load Balancer ARN.
+    Value: !Ref ApplicationLoadBalancer
+
+  LoadBalancerDnsName:
+    Description: >-
+      AWS DNS name to configure as the DNS-only Cloudflare CNAME target.
+    Value: !GetAtt ApplicationLoadBalancer.DNSName
+
+  LoadBalancerCanonicalHostedZoneId:
+    Description: Canonical hosted-zone ID of the Application Load Balancer.
+    Value: !GetAtt ApplicationLoadBalancer.CanonicalHostedZoneID
+
+  HttpListenerArn:
+    Description: HTTP listener ARN. Its only action is a permanent HTTPS redirect.
+    Value: !Ref HttpListener
+
+  HttpsListenerArn:
+    Description: HTTPS listener ARN. It forwards only to Kong.
+    Value: !Ref HttpsListener
+
+  KongTargetGroupArn:
+    Description: >-
+      Kong IP target group ARN for the SCRUM-82 ECS service load-balancer
+      attachment. No other service should consume this output.
+    Value: !Ref KongTargetGroup
+
+  KongTargetGroupFullName:
+    Description: Kong target group full name for monitoring and verification.
+    Value: !GetAtt KongTargetGroup.TargetGroupFullName
