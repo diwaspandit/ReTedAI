@@ -83,6 +83,23 @@ function expectRequests(expected: string[]) {
     requestKey(String(url), init?.method ?? "GET"),
   );
   expect(actual.sort()).toEqual([...expected].sort());
+  for (const [url, init] of fetchMock.mock.calls) {
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-token");
+    if (String(url).endsWith("/analysis")) {
+      expect(init).toEqual(expect.objectContaining({ cache: "no-store" }));
+    }
+  }
+  expect(refresh).not.toHaveBeenCalled();
+}
+
+function expectSavedTimestamp(timestamp: string) {
+  const time = screen.getByText(/Last analyzed:/).querySelector("time");
+  expect(time).toHaveAttribute("datetime", timestamp);
+  expect(time).toHaveTextContent(new Date(timestamp).toLocaleString());
+}
+
+function expectOnlyReadRequests(caseIds: string[]) {
+  expectRequests(caseIds.flatMap(readRequests));
 }
 
 beforeEach(() => {
@@ -195,5 +212,60 @@ describe("Case detail AI analysis navigation", () => {
       requestKey(analyzeUrl, "POST"),
       ...readRequests(secondCase.id),
     ]);
+  });
+
+  it("reloads saved analysis with its original timestamp after leaving and reopening a case", async () => {
+    queueCasePage(firstCase, Response.json(firstAnalysis));
+    const firstVisit = render(<CaseDetailPage />);
+
+    expect(await screen.findByText(firstAnalysis.causes[0])).toBeInTheDocument();
+    expectSavedTimestamp(firstAnalysis.generated_at);
+    expectOnlyReadRequests([firstCase.id]);
+
+    firstVisit.unmount();
+    expectOnlyReadRequests([firstCase.id]);
+
+    queueCasePage(firstCase, Response.json(firstAnalysis));
+    render(<CaseDetailPage />);
+
+    expect(await screen.findByText(firstAnalysis.causes[0])).toBeInTheDocument();
+    expect(screen.getByText(firstAnalysis.recommendations[0].text)).toBeInTheDocument();
+    expect(screen.getByText("AI-generated recommendations — unverified")).toBeInTheDocument();
+    expectSavedTimestamp(firstAnalysis.generated_at);
+    expectOnlyReadRequests([firstCase.id, firstCase.id]);
+  });
+
+  it("ignores a delayed saved-analysis response from an earlier visit after reopening the same case", async () => {
+    let resolveEarlierAnalysis!: (response: Response) => void;
+    const earlierResponse = new Promise<Response>((resolve) => {
+      resolveEarlierAnalysis = resolve;
+    });
+    queueCasePage(firstCase, () => earlierResponse);
+    const firstVisit = render(<CaseDetailPage />);
+
+    await screen.findByText("Loading saved analysis…");
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      `/api/ai/cases/${firstCase.id}/analysis`, expect.anything(),
+    ));
+    firstVisit.unmount();
+
+    const latestAnalysis = {
+      ...firstAnalysis,
+      causes: ["The latest saved result after reopening."],
+      generated_at: "2026-01-04T10:20:30Z",
+    };
+    queueCasePage(firstCase, Response.json(latestAnalysis));
+    render(<CaseDetailPage />);
+    await screen.findByText(latestAnalysis.causes[0]);
+
+    await act(async () => {
+      resolveEarlierAnalysis(Response.json(firstAnalysis));
+      await earlierResponse;
+    });
+
+    expect(screen.getByText(latestAnalysis.causes[0])).toBeInTheDocument();
+    expect(screen.queryByText(firstAnalysis.causes[0])).not.toBeInTheDocument();
+    expectSavedTimestamp(latestAnalysis.generated_at);
+    expectOnlyReadRequests([firstCase.id, firstCase.id]);
   });
 });
