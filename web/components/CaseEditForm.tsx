@@ -11,9 +11,10 @@ type CaseEditFormProps = {
   initialDescription: string;
   initialPriority: string;
   initialStatus: string;
+  onSaved?: () => void;
 };
 
-export function CaseEditForm({ caseId, initialTitle, initialDescription, initialPriority, initialStatus }: CaseEditFormProps) {
+export function CaseEditForm({ caseId, initialTitle, initialDescription, initialPriority, initialStatus, onSaved }: CaseEditFormProps) {
   const router = useRouter();
   const [title, setTitle] = useState(initialTitle);
   const [description, setDescription] = useState(initialDescription);
@@ -42,6 +43,7 @@ export function CaseEditForm({ caseId, initialTitle, initialDescription, initial
         return;
       }
       setMessage("Case updated.");
+      onSaved?.();
       router.refresh();
     } catch {
       setMessage("The case service is unavailable. Try again shortly.");

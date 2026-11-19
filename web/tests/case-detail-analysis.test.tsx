@@ -47,6 +47,30 @@ const secondAnalysis = {
   recommendations: [{ step: 1, text: "Check the VPN connection." }],
   generated_at: "2026-02-03T12:34:56Z",
 };
+const firstKnowledge = {
+  case_id: firstCase.id,
+  search_mode: "hybrid",
+  results: [{
+    id: "knowledge-1",
+    type: "runbook",
+    title: "Checkout recovery",
+    snippet: "Restart the &lt;img src=x onerror=alert(1)&gt; <mark>checkout</mark> service.",
+    content: "Restart the checkout service, then verify requests.",
+    chunk: "Restart the checkout service.",
+    source_ref: null,
+    score: 0.84,
+  }],
+};
+const secondKnowledge = {
+  case_id: secondCase.id,
+  search_mode: "hybrid",
+  results: [{
+    ...firstKnowledge.results[0],
+    id: "knowledge-2",
+    title: "VPN recovery",
+    snippet: "Check the VPN connection.",
+  }],
+};
 
 type MockResponse = Response | (() => Promise<Response>);
 
@@ -64,9 +88,18 @@ function queueResponse(url: string, method: string, response: MockResponse) {
   responseQueues.set(key, queue);
 }
 
-function queueCasePage(item: typeof firstCase, analysis: MockResponse) {
+function queueCasePage(
+  item: typeof firstCase,
+  analysis: MockResponse,
+  knowledge: MockResponse = Response.json({
+    case_id: item.id,
+    search_mode: "hybrid",
+    results: [],
+  }),
+) {
   queueResponse(`/api/cases/${item.id}`, "GET", Response.json(item));
   queueResponse(`/api/ai/cases/${item.id}/analysis`, "GET", analysis);
+  queueResponse(`/api/knowledge/cases/${item.id}/search`, "GET", knowledge);
   queueResponse("/api/engineers", "GET", Response.json([]));
 }
 
@@ -74,6 +107,7 @@ function readRequests(caseId: string) {
   return [
     requestKey(`/api/cases/${caseId}`, "GET"),
     requestKey(`/api/ai/cases/${caseId}/analysis`, "GET"),
+    requestKey(`/api/knowledge/cases/${caseId}/search`, "GET"),
     requestKey("/api/engineers", "GET"),
   ];
 }
@@ -121,6 +155,113 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Case detail AI analysis navigation", () => {
+  it("automatically loads related knowledge above AI analysis without generating analysis", async () => {
+    queueCasePage(firstCase, Response.json(firstAnalysis), Response.json(firstKnowledge));
+    queueResponse("/api/knowledge/documents/knowledge-1", "GET", Response.json({
+      id: "knowledge-1",
+      type: "runbook",
+      title: "Checkout recovery",
+      content: "Full checkout recovery instructions.",
+      source_ref: null,
+    }));
+    const user = userEvent.setup();
+    render(<CaseDetailPage />);
+
+    expect(await screen.findByRole("heading", { name: "Checkout recovery" })).toBeInTheDocument();
+    expect(screen.getByText("checkout", { selector: "mark" })).toBeInTheDocument();
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+    expect(screen.getByText("Hybrid search")).toBeInTheDocument();
+    const knowledgeHeading = screen.getByRole("heading", { name: "Related knowledge" });
+    const analysisHeading = screen.getByRole("heading", { name: "AI analysis" });
+    expect(knowledgeHeading.compareDocumentPosition(analysisHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Open source" }));
+    expect(await screen.findByText("Full checkout recovery instructions.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Back to related results" }));
+    expect(await screen.findByRole("button", { name: "Open source" })).toBeInTheDocument();
+
+    expect(fetchMock.mock.calls.some(([url, init]) =>
+      String(url).includes("/analyze") && (init?.method ?? "GET") === "POST",
+    )).toBe(false);
+    expectRequests([...readRequests(firstCase.id), requestKey("/api/knowledge/documents/knowledge-1", "GET")]);
+  });
+
+  it("shows keyword fallback and can retry a failed knowledge request", async () => {
+    queueCasePage(
+      firstCase,
+      Response.json(firstAnalysis),
+      new Response(null, { status: 503 }),
+    );
+    const { rerender } = render(<CaseDetailPage />);
+    const retry = await screen.findByRole("button", { name: "Retry knowledge search" });
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not load related knowledge");
+
+    queueResponse(
+      `/api/knowledge/cases/${firstCase.id}/search`,
+      "GET",
+      Response.json({ case_id: firstCase.id, search_mode: "keyword_fallback", results: [] }),
+    );
+    await userEvent.setup().click(retry);
+
+    expect(await screen.findByText(/keyword-only fallback/i)).toBeInTheDocument();
+    expect(await screen.findByText("No related knowledge found.")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/knowledge/cases/"))).toHaveLength(2);
+    rerender(<CaseDetailPage />);
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/knowledge/cases/"))).toHaveLength(2);
+  });
+
+  it("ignores a late knowledge response after switching cases", async () => {
+    let resolveFirstKnowledge!: (response: Response) => void;
+    queueCasePage(
+      firstCase,
+      Response.json(firstAnalysis),
+      () => new Promise<Response>((resolve) => {
+        resolveFirstKnowledge = resolve;
+      }),
+    );
+    const { rerender } = render(<CaseDetailPage />);
+    await screen.findByRole("heading", { name: firstCase.title });
+    await waitFor(() => expect(resolveFirstKnowledge).toBeTypeOf("function"));
+
+    queueCasePage(secondCase, Response.json(secondAnalysis), Response.json(secondKnowledge));
+    useParams.mockReturnValue({ id: secondCase.id });
+    rerender(<CaseDetailPage />);
+    expect(screen.queryByRole("heading", { name: "Checkout recovery" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "VPN recovery" })).toBeInTheDocument();
+
+    await act(async () => resolveFirstKnowledge(Response.json(firstKnowledge)));
+
+    expect(screen.queryByRole("heading", { name: "Checkout recovery" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "VPN recovery" })).toBeInTheDocument();
+  });
+
+  it("refreshes case knowledge after title or description is saved", async () => {
+    queueCasePage(firstCase, Response.json(firstAnalysis), Response.json(firstKnowledge));
+    const updatedCase = {
+      ...firstCase,
+      title: "Updated checkout issue",
+      description: "Updated checkout details and symptoms.",
+    };
+    queueResponse(`/api/cases/${firstCase.id}`, "PATCH", Response.json(updatedCase));
+    queueResponse(`/api/cases/${firstCase.id}`, "GET", Response.json(updatedCase));
+    queueResponse(`/api/knowledge/cases/${firstCase.id}/search`, "GET", Response.json({
+      case_id: firstCase.id,
+      search_mode: "hybrid",
+      results: [{ ...firstKnowledge.results[0], id: "knowledge-updated", title: "Updated recovery guide" }],
+    }));
+
+    render(<CaseDetailPage />);
+    await screen.findByRole("heading", { name: "Checkout recovery" });
+    const user = userEvent.setup();
+    await user.clear(screen.getByLabelText("Title"));
+    await user.type(screen.getByLabelText("Title"), updatedCase.title);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByRole("heading", { name: "Updated recovery guide" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: updatedCase.title })).toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter(([url]) => String(url) === `/api/knowledge/cases/${firstCase.id}/search`)).toHaveLength(2);
+  });
+
   it("clears the previous case's analysis and reloads it on return using only read requests", async () => {
     queueCasePage(firstCase, Response.json(firstAnalysis));
     const { rerender } = render(<CaseDetailPage />);
