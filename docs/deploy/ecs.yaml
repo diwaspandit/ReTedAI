@@ -67,8 +67,10 @@ Parameters:
     Description: ARN of the Case database URL secret from the RDS stack.
   KeycloakUrl:
     Type: String
+    Description: Reachable Keycloak base URL used by backends to fetch signing keys.
   KeycloakIssuer:
     Type: String
+    Description: Exact public token iss value, including scheme and /realms/<realm>.
   KeycloakRealm:
     Type: String
     Default: retedai
