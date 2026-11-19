@@ -98,6 +98,11 @@ Resources:
         VpcResolverAddress: !Ref VpcResolverAddress
         TargetGroupArn: !Ref KongTargetGroupArn
         HealthCheckGracePeriodSeconds: '120'
+        AutoScalingMinCapacity: '1'
+        AutoScalingMaxCapacity: '3'
+        AutoScalingCpuTarget: '55'
+        AutoScalingScaleOutCooldown: '30'
+        AutoScalingScaleInCooldown: '180'
 
   WebStack:
     Type: AWS::CloudFormation::Stack
@@ -114,6 +119,11 @@ Resources:
         Cpu: '512'
         Memory: '1024'
         CloudMapNamespaceName: !Ref CloudMapNamespaceName
+        AutoScalingMinCapacity: '1'
+        AutoScalingMaxCapacity: '4'
+        AutoScalingCpuTarget: '65'
+        AutoScalingScaleOutCooldown: '30'
+        AutoScalingScaleInCooldown: '120'
 
   AuthStack:
     Type: AWS::CloudFormation::Stack
@@ -134,6 +144,11 @@ Resources:
         KeycloakRealm: !Ref KeycloakRealm
         KeycloakClientId: !Ref KeycloakClientId
         DatabaseUrlSecretArn: !Ref AuthDatabaseUrlSecretArn
+        AutoScalingMinCapacity: '1'
+        AutoScalingMaxCapacity: '3'
+        AutoScalingCpuTarget: '60'
+        AutoScalingScaleOutCooldown: '30'
+        AutoScalingScaleInCooldown: '180'
 
   CaseStack:
     Type: AWS::CloudFormation::Stack
@@ -154,6 +169,11 @@ Resources:
         KeycloakRealm: !Ref KeycloakRealm
         KeycloakClientId: !Ref KeycloakClientId
         DatabaseUrlSecretArn: !Ref CaseDatabaseUrlSecretArn
+        AutoScalingMinCapacity: '1'
+        AutoScalingMaxCapacity: '3'
+        AutoScalingCpuTarget: '65'
+        AutoScalingScaleOutCooldown: '60'
+        AutoScalingScaleInCooldown: '180'
 
   AiStack:
     Type: AWS::CloudFormation::Stack
@@ -177,6 +197,11 @@ Resources:
         DatabaseUrlSecretArn: !Ref AiDatabaseUrlSecretArn
         OpenAiApiKeySecretArn: !Ref OpenAiApiKeySecretArn
         AnthropicApiKeySecretArn: !Ref AnthropicApiKeySecretArn
+        AutoScalingMinCapacity: '1'
+        AutoScalingMaxCapacity: '2'
+        AutoScalingCpuTarget: '45'
+        AutoScalingScaleOutCooldown: '120'
+        AutoScalingScaleInCooldown: '300'
 
   KnowledgeStack:
     Type: AWS::CloudFormation::Stack
@@ -200,6 +225,11 @@ Resources:
         DatabaseUrlSecretArn: !Ref KnowledgeDatabaseUrlSecretArn
         OpenAiApiKeySecretArn: !Ref OpenAiApiKeySecretArn
         KnowledgeCacheUrlSecretArn: !Ref KnowledgeCacheUrlSecretArn
+        AutoScalingMinCapacity: '1'
+        AutoScalingMaxCapacity: '3'
+        AutoScalingCpuTarget: '50'
+        AutoScalingScaleOutCooldown: '60'
+        AutoScalingScaleInCooldown: '240'
 
 Outputs:
   ClusterName:
