@@ -179,12 +179,16 @@ def process_pending(case_id=None, limit: int = DEFAULT_BATCH_SIZE) -> SyncOutcom
     return outcome
 
 
-def enqueue_backfill() -> int:
+def enqueue_backfill(force: bool = False) -> int:
     """Queue a publish for every resolved case with a confirmed resolution.
 
-    For cases resolved before this feature existed, and as a repair for any case whose
-    document went missing. Cases that already have a synced row for the same content are
-    left alone, so running it twice costs nothing.
+    For cases resolved before this feature existed. A case that already has a pending or
+    synced row for the same content is skipped, so running it twice costs nothing.
+
+    That skip is based on this service's own record, not on what the Knowledge service
+    holds, so it cannot notice a document that went missing there — if the knowledge
+    store was rebuilt or pruned, every case still looks synced here. Pass force=True to
+    queue them regardless and rebuild the knowledge base from the cases.
     """
     queued = 0
     with repository._get_pool().connection() as connection:
@@ -199,14 +203,18 @@ def enqueue_backfill() -> int:
             ).fetchall()
             for case in cases:
                 digest = content_hash(case["title"], case["resolution"])
-                already = connection.execute(
-                    """
-                    SELECT 1 FROM case_svc.knowledge_syncs
-                    WHERE case_id = %s AND operation = 'publish' AND content_hash = %s
-                      AND status IN ('pending', 'synced')
-                    """,
-                    (case["id"], digest),
-                ).fetchone()
+                already = (
+                    None
+                    if force
+                    else connection.execute(
+                        """
+                        SELECT 1 FROM case_svc.knowledge_syncs
+                        WHERE case_id = %s AND operation = 'publish' AND content_hash = %s
+                          AND status IN ('pending', 'synced')
+                        """,
+                        (case["id"], digest),
+                    ).fetchone()
+                )
                 if already is not None:
                     continue
                 enqueue(connection, case["id"], PUBLISH, digest)

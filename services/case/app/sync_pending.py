@@ -25,6 +25,14 @@ def main(argv: list[str] | None = None) -> int:
         help="First queue every resolved case that has a confirmed resolution, then process the queue.",
     )
     parser.add_argument(
+        "--force",
+        action="store_true",
+        help=(
+            "With --backfill, queue every resolved case even when this service already "
+            "recorded it as synced. For rebuilding a knowledge base that lost documents."
+        ),
+    )
+    parser.add_argument(
         "--limit",
         type=int,
         default=100,
@@ -36,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if arguments.backfill:
-            queued = enqueue_backfill()
+            queued = enqueue_backfill(force=arguments.force)
             print(f"Backfill queued {queued} case(s).")
         outcome = process_pending(limit=arguments.limit)
     except Error as error:

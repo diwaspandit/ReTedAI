@@ -289,6 +289,52 @@ def test_a_withdraw_for_a_case_resolved_again_is_superseded(monkeypatch) -> None
     assert sync._process_row(connection, pending(sync.WITHDRAW, None)) == "superseded"
 
 
+# --- Backfill ---
+
+
+def backfill_connection(monkeypatch, already_synced: bool):
+    """A pool whose only case is resolved, optionally already recorded as synced."""
+    connection = MagicMock()
+    case_row = {"id": UUID(CASE_ID), "title": TITLE, "resolution": RESOLUTION}
+    connection.execute.return_value.fetchall.return_value = [case_row]
+    connection.execute.return_value.fetchone.return_value = {"exists": 1} if already_synced else None
+    pool = MagicMock()
+    pool.connection.return_value.__enter__.return_value = connection
+    monkeypatch.setattr(sync.repository, "_get_pool", lambda: pool)
+    return connection
+
+
+def inserts(connection) -> int:
+    return sum(
+        1 for call in connection.execute.call_args_list
+        if "INSERT INTO case_svc.knowledge_syncs" in str(call.args[0])
+    )
+
+
+def test_backfill_queues_a_case_that_was_never_synced(monkeypatch) -> None:
+    connection = backfill_connection(monkeypatch, already_synced=False)
+
+    assert sync.enqueue_backfill() == 1
+    assert inserts(connection) == 1
+
+
+def test_backfill_skips_a_case_already_recorded_as_synced(monkeypatch) -> None:
+    """Running it twice costs nothing."""
+    connection = backfill_connection(monkeypatch, already_synced=True)
+
+    assert sync.enqueue_backfill() == 0
+    assert inserts(connection) == 0
+
+
+def test_forced_backfill_queues_it_anyway(monkeypatch) -> None:
+    """The skip reads this service's own record, which cannot see a document that went
+    missing in the knowledge store, so --force exists to rebuild from the cases."""
+    connection = backfill_connection(monkeypatch, already_synced=True)
+
+    assert sync.enqueue_backfill(force=True) == 1
+    assert inserts(connection) == 1
+
+
 # --- The document that gets published ---
 
 

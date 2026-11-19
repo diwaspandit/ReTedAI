@@ -162,6 +162,16 @@ Both are safe to rerun. A queued row whose resolution has since changed is super
 rather than published, so an out-of-date solution never reaches the knowledge base, and
 a row that fails again stays pending for the next run.
 
+`--backfill` skips a case the Case service has already recorded as synced, which is what
+makes rerunning it free. That record is this service's own, so it cannot notice a
+document that went missing on the other side: after a knowledge store is rebuilt or
+pruned, every case still looks synced. Add `--force` to queue them regardless and
+rebuild the knowledge base from the cases:
+
+```bash
+docker compose run --rm case python -m app.sync_pending --backfill --force
+```
+
 ## Stop or reset
 
 Stop containers while preserving PostgreSQL data:
