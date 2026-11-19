@@ -8,6 +8,8 @@ RUN npm ci
 FROM base AS builder
 WORKDIR /app
 ARG NEXT_PUBLIC_KEYCLOAK_URL
+ARG NEXT_PUBLIC_KEYCLOAK_REALM
+ARG NEXT_PUBLIC_KEYCLOAK_CLIENT_ID
 COPY --from=dependencies /app/node_modules ./node_modules
 COPY . .
 RUN npm run build
