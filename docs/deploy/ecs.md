@@ -91,6 +91,82 @@ updates through the parent stack. If the earlier flat template was already
 deployed, review the change set before applying this refactor. The resources
 move under new nested stacks and CloudFormation can treat them as replacements.
 
+## Secrets and AI provider (SCRUM-87)
+
+The selected provider for case analysis is the OpenAI API. The existing
+`call_openai_analysis` implementation validates structured results and records
+the model in `source_model`. Its default model is `gpt-5-mini`. Knowledge
+embeddings also use OpenAI. This choice reuses the existing integrations.
+The OpenAI API project pays for these requests separately from AWS.
+
+Store the raw OpenAI API key as a plaintext secret value in AWS Secrets Manager
+in the deployment region. Supply the secret's ARN through
+`OpenAiApiKeySecretArn` when updating the parent ECS stack. Both the AI and
+Knowledge nested stacks receive that ARN. Each execution role grants
+`secretsmanager:GetSecretValue` for its assigned secrets, and ECS injects the
+value as `OPENAI_API_KEY` when starting the container. The key belongs in
+Secrets Manager and the container environment. Keep it out of build arguments,
+the browser bundle, templates, and deployment evidence.
+
+The current execution policies support the AWS-managed
+`aws/secretsmanager` encryption key. A secret encrypted with a customer-managed
+KMS key also requires a scoped `kms:Decrypt` permission and appropriate key
+policy access. After replacing a secret value without changing its ARN, force
+new deployments of AI and Knowledge so fresh tasks retrieve it.
+
+Database URLs already use Secrets Manager references. Review any authenticated
+cache URL the same way. Keycloak hosting, credentials, realm configuration,
+and public routing are owned by SCRUM-85. Automation was removed by SCRUM-86.
+The environment example is at `docs/development/.env.example`.
+
+### Deployment evidence
+
+- Local configuration checks passed on November 18, 2026. Compose preserves the
+  local defaults and accepts the deployed hostname for Web and all four backend
+  issuers. Structural checks confirmed that AI and Knowledge receive the same
+  OpenAI secret ARN, use scoped retrieval permissions, and inject it into
+  `OPENAI_API_KEY`. These checks inspect configuration without retrieving the
+  secret or calling the provider.
+- The student reported creating the OpenAI secret and a successful parent ECS
+  stack update on November 18, 2026. Live task injection remains to be verified.
+- OpenAI API project owner and key creator is Ruben Luna. The agreed budget is
+  USD $5 for the sprint, covering AI analysis and Knowledge embeddings. Ruben
+  reported configuring a USD $4 notification and enabling the enforced cutoff.
+  The intended cutoff is USD $5. OpenAI project limits are monthly, so track the
+  sprint total separately if it spans a monthly reset or includes other usage.
+- Deployed login and the real-analysis acceptance check depend on SCRUM-85.
+  The public login path currently loops because Keycloak is not deployed or
+  routed at that hostname.
+- After SCRUM-85, compare the token's `iss` with `KeycloakIssuer` for every
+  backend. Verify login, authenticated case retrieval, real analysis, and
+  saved-analysis retrieval. Record the HTTP results and `source_model` without
+  capturing tokens or secret values.
+- Confirm deployed database and Keycloak credentials have been replaced from
+  development defaults before closing SCRUM-87.
+
+### Keycloak configuration handoff to SCRUM-85
+
+For the selected shared public hostname, build Web with
+`NEXT_PUBLIC_KEYCLOAK_URL=https://retedai.diwaspandit.com.np`. The matching ECS
+parent input is
+`KeycloakIssuer=https://retedai.diwaspandit.com.np/realms/retedai`.
+All four backends receive that same issuer through the nested template.
+`KeycloakUrl` is the reachable base URL used to fetch signing keys and can use
+an internal address supplied by SCRUM-85. The issuer remains the exact public
+value Keycloak places in tokens.
+
+Compose now accepts `KEYCLOAK_ISSUER` and passes the `NEXT_PUBLIC_KEYCLOAK_*`
+settings as Web build arguments. With these unset, it preserves the local
+Keycloak port, realm, and client defaults. Public Web settings are embedded at
+build time, so rebuild and deploy the Web image after changing them. For ECR
+builds outside Compose, pass the build arguments explicitly.
+
+Once SCRUM-85 deploys Keycloak and routes its public endpoints, compare the
+discovery document's `issuer`, a newly issued token's `iss`, and the four
+backend tasks' `KEYCLOAK_ISSUER` values. Compare the full strings, including
+scheme, realm path, and any trailing slash. Record successful authenticated
+requests to all four services. This live issuer verification remains pending.
+
 ## Verify after deployment
 
 1. In ECS, open the cluster from the stack output. Confirm all six services have
