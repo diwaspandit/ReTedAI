@@ -187,15 +187,15 @@ The later ECS task can create names such as `case.retedai.local` and
 
 ## 7. Record the internet-egress decision
 
-The current local deployment contains nine non-database containers: Kong, web,
-auth, case, AI, knowledge, automation, Keycloak, and RabbitMQ.
+The current local deployment contains seven non-database containers: Kong, web,
+auth, case, AI, knowledge, and Keycloak.
 
 Record this cost comparison in `docs/aws/foundation.md`:
 
 | Choice | Approximate base cost | Decision |
 | --- | ---: | --- |
 | One NAT gateway and public IPv4 | USD 0.050/hour plus data | Selected |
-| Nine public task addresses | USD 0.045/hour | Rejected because tasks should remain private |
+| Seven public task addresses | USD 0.035/hour | Rejected because tasks should remain private |
 | ECR and CloudWatch interface endpoints | More expensive and still cannot reach the external AI provider | Rejected |
 
 Use one NAT gateway in a public subnet. Both private application subnets should

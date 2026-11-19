@@ -15,5 +15,3 @@ services:
     ports: !reset []
   db:
     ports: !reset []
-  rabbitmq:
-    ports: !reset []

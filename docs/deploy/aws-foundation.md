@@ -170,7 +170,7 @@ Verified ingress rules:
 | ALB SG | TCP 443 | `0.0.0.0/0` | Public HTTPS |
 | Task SG | TCP 8000 | ALB SG | Kong proxy traffic |
 | Task SG | TCP 3000 | Task SG | Next.js task traffic |
-| Task SG | TCP 5672 | Task SG | RabbitMQ AMQP traffic |
+| Task SG | TCP 5672 | Task SG | Legacy RabbitMQ rule present during the November 12 audit; removed from the template on November 18 and pending stack update |
 | Task SG | TCP 8000-8005 | Task SG | ReTedAI service traffic |
 | Task SG | TCP 8080 | Task SG | Keycloak traffic |
 | RDS SG | TCP 5432 | Task SG | PostgreSQL traffic |

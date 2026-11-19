@@ -94,10 +94,12 @@ Parameters:
 
   BackupRetentionDays:
     Type: Number
-    Default: 7
+    Default: 1
     MinValue: 1
     MaxValue: 35
-    Description: Number of days to retain automated RDS backups.
+    Description: >-
+      Number of days to retain automated RDS backups. The one-day default is
+      compatible with AWS Free plan accounts; paid plans can increase it.
 
   DeletionProtectionEnabled:
     Type: String
@@ -292,27 +294,6 @@ Resources:
         - Key: ManagedBy
           Value: CloudFormation
 
-  AutomationDatabaseUrlSecret:
-    Type: AWS::SecretsManager::Secret
-    DependsOn: Database
-    Properties:
-      Name: !Sub "/${ProjectName}/${EnvironmentName}/database/automation-url"
-      Description: PostgreSQL DATABASE_URL for the ReTedAI Automation service.
-      SecretString: !Sub
-        - >-
-          postgresql://${DatabaseUsername}:{{resolve:secretsmanager:${MasterSecretArn}:SecretString:password}}@${DatabaseHost}:${DatabasePort}/retedai?sslmode=require
-        - DatabaseUsername: !Ref MasterUsername
-          MasterSecretArn: !Ref MasterDatabaseSecret
-          DatabaseHost: !GetAtt Database.Endpoint.Address
-          DatabasePort: !GetAtt Database.Endpoint.Port
-      Tags:
-        - Key: Project
-          Value: ReTedAI
-        - Key: Environment
-          Value: !Ref EnvironmentName
-        - Key: ManagedBy
-          Value: CloudFormation
-
   KeycloakDatabaseSecret:
     Type: AWS::SecretsManager::Secret
     DependsOn: Database
@@ -374,10 +355,6 @@ Outputs:
   KnowledgeDatabaseUrlSecretArn:
     Description: ARN of the Knowledge service DATABASE_URL secret.
     Value: !Ref KnowledgeDatabaseUrlSecret
-
-  AutomationDatabaseUrlSecretArn:
-    Description: ARN of the Automation service DATABASE_URL secret.
-    Value: !Ref AutomationDatabaseUrlSecret
 
   KeycloakDatabaseSecretArn:
     Description: ARN of the Keycloak database connection secret.

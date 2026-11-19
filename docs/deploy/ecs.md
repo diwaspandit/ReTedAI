@@ -8,6 +8,9 @@ from the deploy branch. Build the web image with
 `--build-arg NEXT_PUBLIC_KEYCLOAK_URL=https://<keycloak-host>` so the browser
 uses the deployed Keycloak URL. Next.js embeds that public setting at build time.
 
+The deployed scope contains six services because SCRUM-86 removed the former
+Automation and RabbitMQ components. They must not be reintroduced by this stack.
+
 ## Stack inputs
 
 | Input | Where to get it |
@@ -15,6 +18,7 @@ uses the deployed Keycloak URL. Next.js embeds that public setting at build time
 | ApplicationSubnetIds, TaskSecurityGroupId | Outputs of the foundation stack |
 | CloudMapNamespaceId, CloudMapNamespaceName | Outputs of the same foundation stack |
 | VpcResolverAddress | DNS resolver for the foundation VPC |
+| KongTargetGroupArn | `KongTargetGroupArn` output of the `retedai-alb` stack. Only Kong attaches to it. |
 | KongImage, WebImage, AuthImage, CaseImage, AiImage, KnowledgeImage | ECR image URIs. Use a versioned tag or digest. |
 | AuthDatabaseUrlSecretArn, CaseDatabaseUrlSecretArn, AiDatabaseUrlSecretArn, KnowledgeDatabaseUrlSecretArn | Outputs of the RDS stack. Apply the application schemas before verifying database-backed routes. |
 | KeycloakUrl, KeycloakIssuer, KeycloakRealm, KeycloakClientId | Deployed Keycloak settings. The issuer must match the access token's issuer exactly. |
@@ -24,6 +28,12 @@ The stack creates IAM roles, so acknowledge `CAPABILITY_IAM` when creating the
 change set. It uses the foundation's private networking and leaves public ingress,
 Keycloak hosting, and autoscaling to their respective tasks. ECS starts one task
 per service by default. Task 7 owns the scaling bounds and policies.
+
+Kong is the only service attached to the public ALB. Its proxy receives traffic
+on port `8000`; its status listener binds to `0.0.0.0:8100` for the target
+group's `/status/ready` health check. The Kong service uses a 120-second health
+check grace period so a cold Fargate task can start before ECS evaluates load
+balancer health.
 
 ## Package the nested template
 
@@ -51,7 +61,10 @@ move under new nested stacks and CloudFormation can treat them as replacements.
    service events and the service's CloudWatch log group if a task fails to start.
 2. In Cloud Map, open the foundation namespace. Verify the six names
    (`kong`, `web`, `auth`, `case`, `ai`, and `knowledge`) have registered task instances.
-3. From an authorized client that can reach Kong inside the VPC, use
+3. In the `retedai-alb` target group, confirm that only Kong task IPs are
+   registered on traffic port `8000` and report healthy through port `8100` at
+   `/status/ready`.
+4. From an authorized client that can reach Kong inside the VPC, use
    `http://kong.retedai.local:8000` as the base URL. Use the configured namespace
    if it differs. Check the paths below and verify that each response comes from
    the expected upstream.
@@ -64,5 +77,8 @@ move under new nested stacks and CloudFormation can treat them as replacements.
    | `/api/ai/health` | AI | HTTP 200. |
    | `/api/knowledge/health` | Knowledge | HTTP 200. |
 
-4. Sign in and open a case. Check saved analysis and Knowledge search with an
+5. From the public internet, verify that
+   `https://retedai.diwaspandit.com.np` reaches Kong and no longer returns the
+   ALB's empty-target `503` response.
+6. Sign in and open a case. Check saved analysis and Knowledge search with an
    authorized account to verify the database-backed paths as well.
