@@ -9,6 +9,7 @@ import { GET as getAnalysis } from "../app/api/ai/cases/[id]/analysis/route";
 import { POST as postAnalyze } from "../app/api/ai/cases/[id]/analyze/route";
 import { GET as getKnowledgeSearch } from "../app/api/knowledge/search/route";
 import { GET as getKnowledgeDocument } from "../app/api/knowledge/documents/[documentId]/route";
+import { GET as getCaseKnowledgeSearch } from "../app/api/knowledge/cases/[id]/search/route";
 
 const authorization = "Bearer exact-keycloak-access-token";
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -117,6 +118,15 @@ describe("proxy authorization", () => {
 
     expect(forwardedAuthorization()).toBe(authorization);
     expect(fetchMock.mock.calls[0][0]).toBe("http://localhost:8003/documents/document-123");
+  });
+
+  it("forwards authorization for case-specific knowledge search", async () => {
+    await getCaseKnowledgeSearch(request("http://localhost/api/knowledge/cases/case-123/search"), {
+      params: Promise.resolve({ id: "case-123" }),
+    });
+
+    expect(forwardedAuthorization()).toBe(authorization);
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost:8003/cases/case-123/search");
   });
 
   it("forwards authorization for AI analysis retrieval", async () => {
