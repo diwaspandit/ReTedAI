@@ -15,6 +15,11 @@ Parameters:
   VpcResolverAddress:
     Type: String
     Description: VPC DNS resolver address for Kong.
+  KongTrustedProxyCidrs:
+    Type: String
+    MinLength: 1
+    AllowedPattern: '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}/(?:[1-9]|[12][0-9]|3[0-2])(?:,(?:[0-9]{1,3}\.){3}[0-9]{1,3}/(?:[1-9]|[12][0-9]|3[0-2]))*$'
+    Description: Comma-separated ALB subnet IPv4 CIDRs only; never trust the whole VPC or internet.
   KongTargetGroupArn:
     Type: String
     MinLength: 1
@@ -149,6 +154,8 @@ Resources:
         Memory: '512'
         CloudMapNamespaceName: !Ref CloudMapNamespaceName
         VpcResolverAddress: !Ref VpcResolverAddress
+        KongTrustedProxyCidrs: !Ref KongTrustedProxyCidrs
+        KeycloakPublicUrl: !Ref KeycloakHostname
         TargetGroupArn: !Ref KongTargetGroupArn
         HealthCheckGracePeriodSeconds: '120'
         AutoScalingMinCapacity: '1'

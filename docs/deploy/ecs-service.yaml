@@ -27,6 +27,15 @@ Parameters:
   VpcResolverAddress:
     Type: String
     Default: ''
+  KongTrustedProxyCidrs:
+    Type: String
+    Default: ''
+    Description: ALB subnet CIDRs trusted for forwarded headers; supplied only to Kong.
+  KeycloakPublicUrl:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^https://[A-Za-z0-9.-]+$'
+    Description: Configured Keycloak HTTPS origin; supplied only to Kong to pin upstream host headers.
   TargetGroupArn:
     Type: String
     Default: ''
@@ -238,6 +247,31 @@ Resources:
               - IsKong
               - Name: WEB_SERVICE_URL
                 Value: !Sub 'http://web.${CloudMapNamespaceName}:3000'
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KEYCLOAK_SERVICE_URL
+                Value: !Sub 'http://keycloak.${CloudMapNamespaceName}:8080'
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KEYCLOAK_PUBLIC_URL
+                Value: !Ref KeycloakPublicUrl
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_TRUSTED_IPS
+                Value: !Ref KongTrustedProxyCidrs
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_REAL_IP_HEADER
+                Value: X-Forwarded-For
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_REAL_IP_RECURSIVE
+                Value: 'on'
               - !Ref AWS::NoValue
             - !If
               - IsKong

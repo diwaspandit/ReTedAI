@@ -30,6 +30,24 @@ services:
         paths: ["/api/knowledge"]
         strip_path: true
 
+  - name: keycloak
+    url: "${KEYCLOAK_SERVICE_URL}"
+    routes:
+      - name: keycloak-public-route
+        paths: ["/realms", "/resources"]
+        strip_path: false
+        preserve_host: true
+        plugins:
+          - name: post-function
+            config:
+              access:
+                - |
+                  local host = "${KEYCLOAK_PUBLIC_HOST}"
+                  if host ~= "" then
+                    ngx.var.upstream_host = host
+                    ngx.var.upstream_x_forwarded_host = host
+                  end
+
   - name: web-app
     url: "${WEB_SERVICE_URL}"
     routes:

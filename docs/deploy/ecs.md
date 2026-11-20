@@ -65,8 +65,7 @@ There is no multi-node cache network configuration. Do not increase the capacity
 until cache transport, session behavior, and rolling updates are designed and
 tested together. In-progress login flows may need to restart after replacement.
 
-Kong sign-in routes and trusted forwarded-header handling, and deployed login
-verification remain later
+Deployed login verification remains later
 SCRUM-85 work. In particular, this service definition alone does not make public
 sign-in available. Keep the existing backend `KeycloakUrl` and `KeycloakIssuer`
 inputs aligned when that integration is performed. Local Compose is unchanged.
@@ -290,6 +289,7 @@ not set the steady-state task count.
 | ApplicationSubnetIds, TaskSecurityGroupId | Outputs of the foundation stack |
 | CloudMapNamespaceId, CloudMapNamespaceName | Outputs of the same foundation stack |
 | VpcResolverAddress | DNS resolver for the foundation VPC |
+| KongTrustedProxyCidrs | Comma-separated private IPv4 CIDRs of the ALB's public subnets, obtained from the foundation subnet IDs. The current foundation uses `10.42.0.0/24,10.42.1.0/24`; verify before deployment. Do not trust the whole VPC or `0.0.0.0/0`. |
 | KongTargetGroupArn | `KongTargetGroupArn` output of the `retedai-alb` stack. Only Kong attaches to it. |
 | KongImage, WebImage, AuthImage, CaseImage, AiImage, KnowledgeImage | ECR image URIs. Use a versioned tag or digest. |
 | AuthDatabaseUrlSecretArn, CaseDatabaseUrlSecretArn, AiDatabaseUrlSecretArn, KnowledgeDatabaseUrlSecretArn | Outputs of the RDS stack. Apply the application schemas before verifying database-backed routes. |
@@ -309,6 +309,52 @@ on port `8000`; its status listener binds to `0.0.0.0:8100` for the target
 group's `/status/ready` health check. The Kong service uses a 120-second health
 check grace period so a cold Fargate task can start before ECS evaluates load
 balancer health.
+
+### Keycloak public routes (SCRUM-85)
+
+Kong routes `/realms` and `/resources` to
+`http://keycloak.<CloudMapNamespaceName>:8080` through `KEYCLOAK_SERVICE_URL`.
+Both paths are preserved. In production, Host and X-Forwarded-Host are pinned
+to the configured `KeycloakHostname` through `KEYCLOAK_PUBLIC_URL`. They take
+precedence over the unchanged `/` web catch-all; the existing `/api/*` routes
+are unchanged. No Keycloak `/admin` or management-port route is added.
+
+The ALB terminates HTTPS and sends HTTP to Kong. ECS sets `KONG_TRUSTED_IPS`
+only to the ALB subnet CIDRs and uses `X-Forwarded-For` with recursive real-IP
+handling. Kong accepts the ALB's HTTPS scheme/port and forwards them to Keycloak,
+which already uses `KC_PROXY_HEADERS=xforwarded` and the fixed public HTTPS
+hostname. Do not use an internet-wide or whole-VPC trust range: an untrusted
+direct request must not be able to spoof HTTPS headers. The existing security
+groups restrict public ingress to the ALB and permit private Kong-to-Keycloak
+traffic on 8080. No ALB listener or security-group changes are needed.
+
+The Keycloak route's Post-Function overwrites Kong's upstream host variables.
+Trusting the ALB alone does not sanitize a client-supplied X-Forwarded-Host;
+without this override, Keycloak's dynamic backchannel URLs could use a fake host.
+The override leaves Kong's trusted HTTPS scheme/port handling intact and does
+not run on application routes. The renderer rejects malformed public origins
+before inserting the configured hostname into Lua. With no public origin set
+(Compose), the function is a no-op and local Host handling stays unchanged.
+
+Rebuild and publish the Kong image separately when authorized, then update the
+ECS stack with that image and `KongTrustedProxyCidrs`. Backend `KeycloakUrl`
+can use the internal address; browser `NEXT_PUBLIC_KEYCLOAK_URL` remains
+`https://retedai.diwaspandit.com.np` and the issuer remains that origin plus
+`/realms/retedai`. After deployment, verify discovery, the login page and its
+`/resources` assets, secure cookies, and login/logout with the production realm.
+
+Compose is unchanged. The Kong startup script defaults its new upstream to
+`http://keycloak:8080`; local browser configuration and Keycloak's advertised
+`http://localhost:8180` origin remain unchanged. Compose does not enable trusted
+proxy headers. Native Kong settings follow its
+[trusted proxy configuration](https://developer.konghq.com/gateway/configuration/#trusted_ips).
+
+Run the isolated routing regression tests with
+`python -B gateway/tests/test_keycloak_routes.py`. They require Docker and cached
+`kong:3.9` and `node:22-alpine` images, use an internal network and no host ports,
+and remove only their own temporary containers, network, and image. They cover
+spoofed hosts, trusted/untrusted HTTPS headers, local defaults, existing routes,
+and invalid public-origin configuration without touching Compose or AWS.
 
 ## Package the nested template
 
