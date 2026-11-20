@@ -354,3 +354,40 @@ finally {
 
 The cleanup runs only when this example successfully created the throwaway
 database, and runs even if schema setup or tests fail.
+
+## SCRUM-88 deployment verification
+
+Verification date: **2026-11-20**. Public checks were run from outside the VPC
+against `https://retedai.diwaspandit.com.np`. Do not treat this partial record as
+the SCRUM-88 definition-of-done sign-off.
+
+| Check | Result |
+| --- | --- |
+| Public application page | HTTP 200 |
+| Auth, AI, and Knowledge health routes | HTTP 200 each |
+| `/api/auth/me` without a bearer token | HTTP 401 |
+| Public Keycloak discovery route | HTTP 404; deployed Keycloak routing remains a SCRUM-85 dependency |
+| External TCP probe | No TCP response on 5432, 5672, 15672, 3000, 8000, 8001, 8002, 8003, 8005, 8080, or 8100 |
+| Seed-loader authorization tests | 3 passed; `git diff --check` passed |
+
+CloudFormation showed the foundation, RDS, ALB, ECR, ECS parent, and six
+application-service stacks in successful complete states earlier in this
+session. This confirms stack operations, **not** healthy ECS tasks. The ECS and
+CloudShell console pages did not render during follow-up, so service task health,
+RDS instance status, and connectivity from the VPC runner remain unverified.
+The user reports that CloudShell is configured for the VPC. The user also
+confirmed that SCRUM-85 has not yet provided deployed Keycloak or an admin-role
+account.
+
+The local seed-loader fix requires `SEED_ACCESS_TOKEN` and sends it as a bearer
+token. It is not deployed or run against AWS. Do not run the loader until an
+admin-role Keycloak token and private-network access to Case and Knowledge are
+available; it creates new records on each run.
+
+**Still pending:** `db/aws/init_rds.sh`; deployed seed load and row counts in
+`case_svc.cases`, `knowledge_svc.documents`, and `knowledge_svc.chunks`; the
+deployed Keycloak auth script; authenticated case assignment, AI analysis
+persistence/timestamp, and Knowledge search; verification of the deployed AI
+provider secret; ECS task health and deployed image/commit; and screenshots.
+The smoke test was not run because it needs a deployed test account and creates,
+approves, and resolves a case. No AWS resources or network rules were changed.

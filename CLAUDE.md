@@ -34,6 +34,9 @@ Never commit secrets, `.env`, `.venv`, `node_modules`, `.next`, caches, coverage
 
 ## Run the full stack
 
+Before seeding, securely set `SEED_ACCESS_TOKEN` to a valid Keycloak bearer
+token with the admin role. Do not commit or log the token.
+
 ```bash
 cp docs/development/.env.example .env
 docker compose up --build

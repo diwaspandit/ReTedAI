@@ -167,6 +167,31 @@ backend tasks' `KEYCLOAK_ISSUER` values. Compare the full strings, including
 scheme, realm path, and any trailing slash. Record successful authenticated
 requests to all four services. This live issuer verification remains pending.
 
+#### SCRUM-88 verification handoff
+
+On 2026-11-20, the public Keycloak discovery path returned HTTP 404, and no
+deployed admin-role account was available to the SCRUM-88 tester. This blocks
+deployed seeding, the Keycloak auth check, and authenticated UI workflows; it
+does not establish whether the Keycloak ECS service itself is healthy.
+
+Before handing Keycloak verification back to SCRUM-88, provide:
+
+- A healthy production-mode Keycloak service and public routing for the
+  `retedai` realm, including `/realms` and `/resources` through the public
+  hostname.
+- A discovery document whose `issuer` exactly matches
+  `https://retedai.diwaspandit.com.np/realms/retedai`, plus matching
+  `KEYCLOAK_ISSUER` values on all four backend services.
+- Non-default analyst, approver, and admin-role accounts, and a secure way for
+  the tester to obtain the required tokens. Do not put credentials or tokens in
+  source control, screenshots, or chat.
+- The internal `KeycloakUrl` used by backend services to retrieve signing keys.
+
+After that handoff, SCRUM-88 can run `scripts/test_keycloak_auth.ps1`, seed with
+an admin token, and run `scripts/smoke_test.py` with the approver role. The smoke
+test creates, approves, and resolves a case, so it must only be run when that
+test data is acceptable in the deployed environment.
+
 ## Verify after deployment
 
 1. In ECS, open the cluster from the stack output. Confirm all six services have
