@@ -70,7 +70,10 @@ services:
 
   auth:
     <<: *service-defaults
-    build: ./services/auth
+    # Context is the repository root so that shared/ is reachable from the Dockerfile.
+    build:
+      context: .
+      dockerfile: services/auth/Dockerfile
     ports:
       - "8005:8005"
     environment:
@@ -90,7 +93,9 @@ services:
 
   case:
     <<: *service-defaults
-    build: ./services/case
+    build:
+      context: .
+      dockerfile: services/case/Dockerfile
     ports:
       - "8001:8001"
     environment:
@@ -99,6 +104,12 @@ services:
       KEYCLOAK_REALM: ${KEYCLOAK_REALM:-retedai}
       KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-retedai-web}
       KEYCLOAK_ISSUER: "${KEYCLOAK_ISSUER:-http://localhost:${KEYCLOAK_PORT:-8180}/realms/${KEYCLOAK_REALM:-retedai}}"
+      # Mirrors resolved cases into the knowledge base (SCRUM-78). No depends_on for
+      # knowledge on purpose: a failed sync stays pending and is retried, so the Case
+      # service must start and resolve cases whether or not knowledge is up.
+      KNOWLEDGE_SERVICE_URL: "${KNOWLEDGE_SERVICE_URL:-http://knowledge:8003}"
+      KEYCLOAK_SYNC_CLIENT_ID: ${KEYCLOAK_SYNC_CLIENT_ID:-retedai-case-sync}
+      KEYCLOAK_SYNC_CLIENT_SECRET: ${KEYCLOAK_SYNC_CLIENT_SECRET:-retedai-case-sync-dev-secret}
     depends_on:
       db:
         condition: service_healthy
@@ -110,7 +121,9 @@ services:
 
   ai:
     <<: *service-defaults
-    build: ./services/ai
+    build:
+      context: .
+      dockerfile: services/ai/Dockerfile
     ports:
       - "8002:8002"
     environment:
@@ -138,7 +151,9 @@ services:
 
   knowledge:
     <<: *service-defaults
-    build: ./services/knowledge
+    build:
+      context: .
+      dockerfile: services/knowledge/Dockerfile
     ports:
       - "8003:8003"
     environment:
@@ -146,6 +161,11 @@ services:
       KEYCLOAK_URL: ${KEYCLOAK_URL:-http://keycloak:8080}
       KEYCLOAK_REALM: ${KEYCLOAK_REALM:-retedai}
       KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-retedai-web}
+      # The Case service imports resolved cases as itself, so its client id is accepted
+      # here as well as the web app's (SCRUM-78). Tokens must still carry
+      # KEYCLOAK_CLIENT_ID in aud, so this does not widen who may call.
+      KEYCLOAK_ALLOWED_CLIENTS: >-
+        ${KEYCLOAK_ALLOWED_CLIENTS:-${KEYCLOAK_CLIENT_ID:-retedai-web},${KEYCLOAK_SYNC_CLIENT_ID:-retedai-case-sync}}
       KEYCLOAK_ISSUER: "${KEYCLOAK_ISSUER:-http://localhost:${KEYCLOAK_PORT:-8180}/realms/${KEYCLOAK_REALM:-retedai}}"
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       CASE_SERVICE_URL: "${CASE_SERVICE_URL:-http://case:8001}"

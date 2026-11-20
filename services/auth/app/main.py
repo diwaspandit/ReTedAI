@@ -1,6 +1,6 @@
 from fastapi import Depends, FastAPI
 
-from .auth import CurrentUser, get_current_user
+from shared.auth import CurrentUser, get_current_user
 
 app = FastAPI(title="reTedAI Auth Service", version="0.1.0")
 

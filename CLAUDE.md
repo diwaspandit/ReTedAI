@@ -6,7 +6,9 @@ Read this file before editing, running, testing, committing, or proposing change
 
 - `gateway/kong.yml` is the production-like public routing boundary. Kong runs DB-less and exposes the application on port 8080.
 - `web/` is a Next.js 16 TypeScript App Router application. Its `app/api/` route handlers are a direct-port development fallback, not the primary Compose gateway.
-- `services/auth/` owns `GET /auth/me` and the shared Keycloak token verifier `app/auth.py`, which is copied unchanged into case, ai, and knowledge. There are no development tokens or authentication bypasses.
+- `services/auth/` owns `GET /auth/me`. There are no development tokens or authentication bypasses.
+- `shared/` holds infrastructure every service must apply identically, currently the Keycloak token verifier `shared/auth.py`. It replaces the four copies of `app/auth.py` that had to be kept in step by hand, so one change cannot leave two services disagreeing about who a caller is. It is not a home for domain code: a service's own state, repositories and schemas stay in that service, and importing it is not importing another service. A change here affects every service, so treat it as an `auth` area change and say so in the PR.
+- Because `shared/` sits outside each service directory, the Python services build with the repository root as their Docker context (`context: .` plus an explicit `dockerfile:`), one `.dockerignore` at the root covers them, and each `pytest.ini` carries `pythonpath = . ../..` so a suite run from its own directory resolves both `app` and `shared`. A host-based `uvicorn` run needs `PYTHONPATH` set to the repository root for the same reason.
 - `services/case/` owns case state, comments, actions, and approval.
 - `services/ai/` owns retrieval orchestration, prompts, Anthropic/OpenAI calls, and saved analyses in its own `ai_svc` schema.
 - `services/knowledge/` owns documents, chunks, embeddings, and hybrid search.
@@ -108,9 +110,14 @@ Minimum validation before opening a PR:
 cd web && npm ci && npm test && npm run build && cd ..
 for service in services/*; do (cd "$service" && python -m pytest -q); done
 docker compose config --quiet
-python -m compileall -q services db/seed
+python -m compileall -q shared services db/seed
 python scripts/smoke_test.py
 ```
+
+On an environment that already has a `postgres-data` volume, `db/init/*.sql` and
+`db/keycloak/retedai-realm.json` do not reach it: PostgreSQL runs its init scripts only
+on an empty data directory, and Keycloak skips importing a realm that exists. See
+[upgrading an environment you already have](docs/development/docker-development.md#upgrading-an-environment-you-already-have).
 
 New endpoints require success, validation, authorization, and not-found tests where applicable. Mock external providers and network calls. Tests must not require live Anthropic, OpenAI, or PostgreSQL instances unless explicitly marked as integration tests.
 

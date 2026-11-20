@@ -22,6 +22,19 @@ class Action(BaseModel):
     created_at: datetime = Field(default_factory=utc_now)
 
 
+class KnowledgeSyncState(BaseModel):
+    """Where this case stands with the knowledge base (SCRUM-78).
+
+    Reported so a stalled queue is visible somewhere other than a container log. A
+    failure here never fails the resolve: the case is resolved, and the knowledge copy
+    is retried. `attempts` separates "queued a moment ago" from "has been failing".
+    """
+
+    operation: str  # "publish" or "withdraw"
+    status: str  # "pending", "synced", "failed" or "superseded"
+    attempts: int = 0
+
+
 class Engineer(BaseModel):
     id: str
     name: str
@@ -36,6 +49,11 @@ class Case(BaseModel):
     priority: str
     status: str
     diagnosis: str | None = None
+    # The engineer's confirmed final resolution. Required to resolve a case (SCRUM-78);
+    # distinct from diagnosis, which is the AI's suggestion and never confirmed on its own.
+    resolution: str | None = None
+    # The newest knowledge sync for this case, or None if it has never been queued.
+    knowledge_sync: KnowledgeSyncState | None = None
     assigned_to: str | None = None
     assigned_at: datetime | None = None
     assigned_engineer: Engineer | None = None

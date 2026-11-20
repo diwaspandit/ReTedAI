@@ -451,7 +451,9 @@ describe("case diagnosis panel", () => {
         rejectApproval = reject;
       }),
     );
-    render(<DiagnosisPanel caseId={CASE_ID} initialStatus="pending" />);
+    // A diagnosis is required for the panel to appear at all (SCRUM-78): approving
+    // nothing is not an action the case service has a meaning for.
+    render(<DiagnosisPanel caseId={CASE_ID} diagnosis="Database connection failure" initialStatus="pending" />);
     const user = userEvent.setup();
 
     await user.click(screen.getByRole("button", { name: "Approve this case" }));

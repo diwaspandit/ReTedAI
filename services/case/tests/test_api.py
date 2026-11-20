@@ -245,6 +245,8 @@ def test_update_case(created_case_ids: list[str]) -> None:
             "description": "The updated case description has enough detail.",
             "priority": "high",
             "status": "resolved",
+            # Resolving requires a confirmed resolution (SCRUM-78).
+            "resolution": "Rotated the expired certificate and added an expiry alert.",
         },
     )
     assert updated.status_code == 200
@@ -278,8 +280,18 @@ def test_update_case_transaction_and_audit(monkeypatch, case_exists) -> None:
     pool.connection.return_value.__enter__.return_value = connection
     monkeypatch.setattr(repository, "_get_pool", lambda: pool)
     case_id = "00000000-0000-0000-0000-000000000001"
+    # The handler reads the stored case under a lock before writing (SCRUM-78), so the
+    # fake row carries the columns that read selects.
     connection.execute.return_value.fetchone.return_value = (
-        {"id": UUID(case_id)} if case_exists else None
+        {
+            "id": UUID(case_id),
+            "title": "Existing title",
+            "description": "Existing description stays.",
+            "status": "open",
+            "resolution": None,
+        }
+        if case_exists
+        else None
     )
     item = Case(
         id=case_id, title="Updated title", description="Existing description stays.",
@@ -293,13 +305,14 @@ def test_update_case_transaction_and_audit(monkeypatch, case_exists) -> None:
     )
     assert response.status_code == (200 if case_exists else 404)
     connection.transaction.assert_called_once()
+    # calls[0] is the locking read, so the UPDATE is second and the audit insert third.
     calls = connection.execute.call_args_list
-    assert calls[0].args[1] == ("Updated title", "critical", UUID(case_id))
-    assert "description =" not in calls[0].args[0]
-    assert "assigned_to =" not in calls[0].args[0]
     if case_exists:
+        assert calls[1].args[1] == ("Updated title", "critical", UUID(case_id))
+        assert "description =" not in calls[1].args[0]
+        assert "assigned_to =" not in calls[1].args[0]
         assert response.json()["assigned_engineer"]["id"] == "maya-chen"
-        assert calls[1].args[1][1:] == (
+        assert calls[2].args[1][1:] == (
             UUID(case_id), "case.updated: priority, title", "analyst-user"
         )
     else:

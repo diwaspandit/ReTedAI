@@ -10,7 +10,9 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from app import auth, case_client, db, llm, main, rag, schemas
+from shared import auth
+
+from app import case_client, db, llm, main, rag, schemas
 from app.main import app
 
 CASE_ID = UUID("12345678-1234-5678-1234-567812345678")

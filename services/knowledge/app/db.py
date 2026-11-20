@@ -220,6 +220,117 @@ class KnowledgeRepository:
             chunks=[Chunk(content=chunk, vector=vector) for chunk, vector in zip(chunks, vectors)],
         )
 
+    def find_by_source(self, source_type: SourceType, source_ref: str) -> dict | None:
+        """The document this source already has, if any. Its identity, not its id."""
+        try:
+            with self._get_pool().connection() as connection:
+                return connection.execute(
+                    """
+                    SELECT id::text AS id, title, content
+                    FROM knowledge_svc.documents
+                    WHERE source_type = %s AND source_ref = %s
+                    """,
+                    (source_type, source_ref),
+                ).fetchone()
+        except Error as error:
+            raise KnowledgeStoreUnavailable(str(error)) from error
+
+    def upsert_by_source(
+        self, title: str, content: str, source_type: SourceType, source_ref: str
+    ) -> tuple[Document, bool]:
+        """Create or update the one document for this source. Returns (document, created).
+
+        An unchanged title and content writes nothing at all. That is not only a saved
+        round trip: no write means index_version does not move, so cached search results
+        stay valid, and no text is sent to the embedding provider. It is what makes a
+        retried import free.
+        """
+        existing = self.find_by_source(source_type, source_ref)
+        if existing is None:
+            return self.add(title, content, source_type, source_ref), True
+
+        document_id = existing["id"]
+        if existing["title"] == title and existing["content"] == content:
+            return (
+                Document(
+                    id=document_id,
+                    source_type=source_type,
+                    source_ref=source_ref,
+                    title=title,
+                    content=content,
+                    chunks=self._stored_chunks(document_id),
+                ),
+                False,
+            )
+
+        chunks = split_into_chunks(content)
+        # Before the transaction, as in add(): a document is never left without vectors.
+        # The title is part of every chunk's embedding input, so a title-only edit still
+        # re-embeds; unchanged chunk text is reused from the store rather than re-sent.
+        vectors, hashes = self._embed_reusing([_embedding_input(title, chunk) for chunk in chunks])
+        try:
+            with self._get_pool().connection() as connection:
+                with connection.transaction():
+                    connection.execute(
+                        """
+                        UPDATE knowledge_svc.documents
+                        SET title = %s, content = %s, updated_at = NOW()
+                        WHERE id = %s
+                        """,
+                        (title, content, document_id),
+                    )
+                    # Replace rather than reconcile: chunk boundaries move when content
+                    # changes, so matching old positions to new ones has no meaning.
+                    connection.execute(
+                        "DELETE FROM knowledge_svc.chunks WHERE document_id = %s", (document_id,)
+                    )
+                    _insert_chunks(connection, document_id, chunks, vectors, hashes)
+        except Error as error:
+            raise KnowledgeStoreUnavailable(str(error)) from error
+
+        return (
+            Document(
+                id=document_id,
+                source_type=source_type,
+                source_ref=source_ref,
+                title=title,
+                content=content,
+                chunks=[Chunk(content=chunk, vector=vector) for chunk, vector in zip(chunks, vectors)],
+            ),
+            False,
+        )
+
+    def delete_by_source(self, source_type: SourceType, source_ref: str) -> bool:
+        """Remove this source's document, chunks included. True if there was one."""
+        try:
+            with self._get_pool().connection() as connection:
+                deleted = connection.execute(
+                    """
+                    DELETE FROM knowledge_svc.documents
+                    WHERE source_type = %s AND source_ref = %s
+                    RETURNING id
+                    """,
+                    (source_type, source_ref),
+                ).fetchone()
+        except Error as error:
+            raise KnowledgeStoreUnavailable(str(error)) from error
+        return deleted is not None
+
+    def _stored_chunks(self, document_id: str) -> list[Chunk]:
+        """The chunk texts of a document. Vectors are left out: they are internal."""
+        try:
+            with self._get_pool().connection() as connection:
+                rows = connection.execute(
+                    """
+                    SELECT content FROM knowledge_svc.chunks
+                    WHERE document_id = %s ORDER BY position
+                    """,
+                    (document_id,),
+                ).fetchall()
+        except Error as error:
+            raise KnowledgeStoreUnavailable(str(error)) from error
+        return [Chunk(content=row["content"]) for row in rows]
+
     def get_document(self, document_id: UUID, roles: list[str]) -> dict | None:
         """Return a document only when it is visible to one of the caller's roles."""
         try:

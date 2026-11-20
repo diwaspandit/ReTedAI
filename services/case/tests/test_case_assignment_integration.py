@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from app.auth import CurrentUser
+from shared.auth import CurrentUser
 from app.db import AVAILABLE_ENGINEERS
 from app.db import repository as real_repository
 from app.main import app

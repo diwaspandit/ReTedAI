@@ -5,8 +5,9 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, s
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from shared.auth import CurrentUser, get_current_user, require_roles
+
 from . import cache
-from .auth import CurrentUser, get_current_user, require_roles
 from .case_client import CaseNotFound, CaseServiceUnavailable, DownstreamAuthError, fetch_case
 from .db import SEARCH_LIMIT, KnowledgeStoreUnavailable, Ranking, repository
 from .embeddings import EmbeddingUnavailable
@@ -82,15 +83,52 @@ def health() -> dict[str, str]:
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(require_roles("admin"))],
 )
-def create_document(payload: CreateDocumentRequest) -> Document:
+def create_document(payload: CreateDocumentRequest, response: Response) -> Document:
+    """Store a document, or update the one this source already has.
+
+    A document that carries a source_ref is identified by it, so importing the same
+    resolved case again updates that document instead of adding a second (SCRUM-78):
+    201 when one was created, 200 when one was updated. Documents without a source_ref
+    have no identity to match on and are always created.
+    """
     try:
-        return repository.add(payload.title, payload.content, payload.source_type, payload.source_ref)
+        if payload.source_ref is None:
+            return repository.add(payload.title, payload.content, payload.source_type, None)
+        document, created = repository.upsert_by_source(
+            payload.title, payload.content, payload.source_type, payload.source_ref
+        )
+        if not created:
+            response.status_code = status.HTTP_200_OK
+        return document
     except EmbeddingUnavailable as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Embedding provider is unavailable"
         ) from error
     except KnowledgeStoreUnavailable as error:
         raise _store_unavailable() from error
+
+
+@app.delete(
+    "/documents/by-source/{source_type}/{source_ref}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_roles("admin"))],
+    summary="Withdraw the document a source owns",
+)
+def withdraw_document(source_type: SourceType, source_ref: str) -> Response:
+    """Remove the document for this source, chunks included.
+
+    Idempotent on purpose: a document that is already gone is the state the caller
+    asked for, so this answers 204 either way. A case that is reopened and reopened
+    again must not start failing its withdrawals.
+    """
+    try:
+        removed = repository.delete_by_source(source_type, source_ref)
+    except KnowledgeStoreUnavailable as error:
+        raise _store_unavailable() from error
+    logger.info(
+        "Withdrew %s %s from the knowledge base (existed=%s)", source_type, source_ref, removed
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.get("/documents/{document_id}", response_model=KnowledgeResultDetail)

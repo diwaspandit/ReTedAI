@@ -66,6 +66,33 @@
           }
         }
       ]
+    },
+    {
+      "clientId": "retedai-case-sync",
+      "name": "ReTedAI case knowledge sync",
+      "description": "The Case service's own identity for mirroring resolved cases into the Knowledge service (SCRUM-78). Not a user-facing client: no browser flow, no password grant.",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "retedai-case-sync-dev-secret",
+      "protocol": "openid-connect",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "serviceAccountsEnabled": true,
+      "frontchannelLogout": false,
+      "protocolMappers": [
+        {
+          "name": "retedai-case-sync-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "retedai-web",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
     }
   ],
   "users": [
@@ -77,9 +104,15 @@
       "enabled": true,
       "emailVerified": true,
       "credentials": [
-        { "type": "password", "value": "analyst", "temporary": false }
+        {
+          "type": "password",
+          "value": "analyst",
+          "temporary": false
+        }
       ],
-      "realmRoles": ["analyst"]
+      "realmRoles": [
+        "analyst"
+      ]
     },
     {
       "username": "approver",
@@ -89,9 +122,15 @@
       "enabled": true,
       "emailVerified": true,
       "credentials": [
-        { "type": "password", "value": "approver", "temporary": false }
+        {
+          "type": "password",
+          "value": "approver",
+          "temporary": false
+        }
       ],
-      "realmRoles": ["approver"]
+      "realmRoles": [
+        "approver"
+      ]
     },
     {
       "username": "admin",
@@ -101,9 +140,23 @@
       "enabled": true,
       "emailVerified": true,
       "credentials": [
-        { "type": "password", "value": "admin", "temporary": false }
+        {
+          "type": "password",
+          "value": "admin",
+          "temporary": false
+        }
       ],
-      "realmRoles": ["admin"]
+      "realmRoles": [
+        "admin"
+      ]
+    },
+    {
+      "username": "service-account-retedai-case-sync",
+      "enabled": true,
+      "serviceAccountClientId": "retedai-case-sync",
+      "realmRoles": [
+        "admin"
+      ]
     }
   ]
 }

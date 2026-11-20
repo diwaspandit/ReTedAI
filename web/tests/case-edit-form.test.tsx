@@ -75,6 +75,9 @@ describe("Case edit form (SCRUM-21 Task 5)", () => {
     await user.type(screen.getByLabelText(/description/i), "A corrected description for the case.");
     await user.selectOptions(screen.getByLabelText(/priority/i), "critical");
     await user.selectOptions(screen.getByLabelText(/status/i), "resolved");
+    // Resolving requires a confirmed resolution (SCRUM-78); see case-resolution.test.tsx
+    // for the rule itself.
+    await user.type(screen.getByLabelText(/final resolution/i), "Replaced the VPN client build.");
 
     await user.click(saveButton());
 
@@ -84,6 +87,7 @@ describe("Case edit form (SCRUM-21 Task 5)", () => {
       description: "A corrected description for the case.",
       priority: "critical",
       status: "resolved",
+      resolution: "Replaced the VPN client build.",
     });
   });
 

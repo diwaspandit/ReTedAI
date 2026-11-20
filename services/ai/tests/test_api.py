@@ -1,6 +1,8 @@
 from fastapi.testclient import TestClient
 
-from app import auth, rag
+from shared import auth
+
+from app import rag
 from app.main import app
 
 client = TestClient(app)

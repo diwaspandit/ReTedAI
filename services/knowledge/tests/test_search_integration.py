@@ -8,7 +8,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from app.auth import TokenVerifier, get_verifier
+from shared.auth import TokenVerifier, get_verifier
 from app.db import repository
 from app.main import app
 

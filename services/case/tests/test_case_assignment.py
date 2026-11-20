@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
-from app.auth import CurrentUser
+from shared.auth import CurrentUser
 from app.db import AVAILABLE_ENGINEERS, CaseRepository
 from app.models import Case
 from app.schemas import CreateCaseRequest
