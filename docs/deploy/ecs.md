@@ -65,8 +65,8 @@ There is no multi-node cache network configuration. Do not increase the capacity
 until cache transport, session behavior, and rolling updates are designed and
 tested together. In-progress login flows may need to restart after replacement.
 
-Kong sign-in routes and trusted forwarded-header handling, updates to existing
-realms, and deployed login verification remain later
+Kong sign-in routes and trusted forwarded-header handling, and deployed login
+verification remain later
 SCRUM-85 work. In particular, this service definition alone does not make public
 sign-in available. Keep the existing backend `KeycloakUrl` and `KeycloakIssuer`
 inputs aligned when that integration is performed. Local Compose is unchanged.
@@ -108,10 +108,8 @@ through authorized Secrets Manager access for later sign-in verification.
 
 Startup import initializes a missing `retedai` realm. It skips an existing realm:
 changing a secret or replacing the image does not update existing users or client
-URLs. Existing development realms require an explicit Admin API migration/password
-reset using these secrets; do not delete a populated realm to re-import it. A
-repeatable migration remains a separate SCRUM-85 step. This also applies when
-adding the case-sync client to an already imported production realm.
+URLs. Use the explicit provisioning command below for both new and existing
+realms; do not delete a populated realm or use an overriding import.
 
 The production `retedai-case-sync` client preserves SCRUM-78's configuration:
 it is confidential, enables only service accounts, disables browser and password
@@ -126,7 +124,7 @@ development client secret is copied into the production image.
 reuse it through `ExistingKeycloakCaseSyncSecretArn` on stack recreation; the
 generated resource has the same deletion/replacement retention as the user
 secrets. Changing this secret alone does not rotate an existing Keycloak client.
-Use the Admin API to update the client and restart Case tasks to reload credentials
+Run provisioning to apply the value, then restart Case tasks to reload credentials
 when rotating it, allowing for the existing token cache.
 
 SCRUM-85's ECS wiring supplies Case with `KEYCLOAK_SYNC_CLIENT_ID`,
@@ -139,6 +137,59 @@ settings for SCRUM-78's existing interfaces; no Case/Knowledge application code,
 local realm, Compose, or other service configuration changes.
 
 Realm environment substitution follows [Keycloak's import guidance](https://www.keycloak.org/server/importExport#_using_environment_variables_within_the_realm_configuration_files).
+
+### Repeatable production realm provisioning
+
+Run `scripts/provision_keycloak_realm.py` explicitly after Keycloak is healthy,
+from a trusted VPC-connected maintenance environment with Python 3 and the AWS
+CLI. It reads the production realm JSON and resolves the existing ECS stack's
+administrator, three user, and case-sync secret ARNs through Secrets Manager.
+The operator needs `cloudformation:DescribeStacks`, `secretsmanager:GetSecretValue`
+for those secrets (and KMS decrypt permission if using customer-managed keys),
+plus a working master-realm administrator. It does not create or rotate AWS
+secrets and does not run automatically on container startup.
+
+```sh
+python scripts/provision_keycloak_realm.py \
+  --stack retedai-ecs --region us-east-2 \
+  --url http://keycloak.retedai.local:8080 --allow-private-http
+```
+
+Prefer an HTTPS administrator endpoint when available. The explicit HTTP option
+accepts only private/loopback addresses; use it solely on the trusted private
+network. Do not expose `/admin` through Kong to run this command. If the temporary
+bootstrap account was removed, supply `--admin-secret-arn` with the ARN of the
+permanent master administrator's `username`/`password` secret. Startup bootstrap
+credentials cannot recover an existing master realm; use the recovery procedure
+below if no administrator works.
+
+The command creates a missing realm, adds missing roles and clients, merges the
+managed client settings and named audience mappers, and adds required role grants.
+It sets the three managed user passwords and case-sync client secret to the
+current Secrets Manager values. It never deletes objects, replaces the realm,
+or removes extra roles, clients, users, mappers, groups, MFA, or role grants.
+Existing user profiles and disabled states are preserved. Existing client
+attributes and mapper configuration outside the managed keys are preserved.
+Only the top-level realm settings present in the production JSON are updated;
+unlisted settings such as SMTP and custom attributes remain unchanged.
+
+Run one provisioning process at a time. Re-running updates the same object IDs
+and reapplies the managed credentials; existing password policies still apply.
+The API updates are not one transaction: if a request fails, fix the reported
+dependency and rerun. There is no destructive rollback. This command intentionally
+does not revoke other sessions or remove administrators' additional grants.
+After rotating the case-sync secret, refresh Case tasks and allow cached tokens
+to expire as described above.
+
+Passwords, administrator tokens, request bodies, and remote error bodies are not
+printed or written to files. Requests refuse redirects so credentials cannot be
+forwarded to another endpoint. Do not enable HTTP body tracing or shell tracing
+around this command. Success prints one generic completion message; errors
+report only a safe summary/HTTP status.
+
+Local safety tests: `python -B -m unittest discover -s scripts/tests -p test_provision_keycloak_realm.py -v`.
+The updates use Keycloak's [Admin REST API](https://www.keycloak.org/docs-api/latest/rest-api/index.html),
+rather than an import that skips or overwrites the existing realm.
 
 ### Preserve and reuse bootstrap credentials
 
