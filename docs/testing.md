@@ -160,6 +160,21 @@ PASS: Keycloak analyst token authenticated through Kong.
 PASS: Missing bearer token returned HTTP 401.
 ```
 
+Use `-Role approver` or `-Role admin` to check the other managed accounts.
+`-Role analyst` remains the default. An optional `-Credential` accepts a
+`PSCredential` for unattended checks; obtain production credentials from the
+matching Secrets Manager ARN and keep them in memory, outside command arguments,
+environment variables, and transcripts. Set `KEYCLOAK_BASE_URL` and
+`GATEWAY_BASE_URL` to the production HTTPS origin for deployed checks.
+
+The script checks a non-empty user ID, the exact expected email/display name,
+and exactly the selected application role. HTTP requests refuse redirects and
+have 30-second timeouts. Local mocked checks make no network requests:
+
+```powershell
+.\scripts\tests\test_keycloak_auth.ps1
+```
+
 This is a command-line token-grant integration check, not browser login,
 callback, token storage/refresh, or logout testing.
 
@@ -357,6 +372,10 @@ database, and runs even if schema setup or tests fail.
 
 ## SCRUM-88 deployment verification
 
+This is the historical pre-SCRUM-85 verification record. The later SCRUM-85
+authentication results below supersede its Keycloak authentication blocker;
+they do not complete the other SCRUM-88 workflow, seed, or persistence checks.
+
 Verification date: **2026-11-20**. Public checks were run from outside the VPC
 against `https://retedai.diwaspandit.com.np`. Do not treat this partial record as
 the SCRUM-88 definition-of-done sign-off.
@@ -391,3 +410,79 @@ persistence/timestamp, and Knowledge search; verification of the deployed AI
 provider secret; ECS task health and deployed image/commit; and screenshots.
 The smoke test was not run because it needs a deployed test account and creates,
 approves, and resolves a case. No AWS resources or network rules were changed.
+
+## SCRUM-85 production authentication verification
+
+Verified on **2026-11-20**, after deployment and repeatable realm provisioning,
+against `https://retedai.diwaspandit.com.np` for both Keycloak and Kong.
+`scripts/test_keycloak_auth.ps1` was run once for each role using the deployed
+`retedai` realm and `retedai-web` client. The operator verified AWS account
+`371892040181` in `us-east-2`, resolved each account's credential secret ARN from
+the `retedai-ecs` stack, and passed an in-memory `PSCredential`. Generated
+passwords were checked to be at least 32 characters. Credentials and tokens
+were not printed or recorded.
+
+| Account | Verified email | Verified name | Exact application role | Authenticated `/api/auth/me` | Anonymous `/api/auth/me` |
+| --- | --- | --- | --- | --- | --- |
+| analyst | analyst@retedai.local | Test Analyst | analyst | HTTP 200; PASS | HTTP 401; PASS |
+| approver | approver@retedai.local | Test Approver | approver | HTTP 200; PASS | HTTP 401; PASS |
+| admin | admin@retedai.local | Test Admin | admin | HTTP 200; PASS | HTTP 401; PASS |
+
+All six live assertions passed; no production failures were observed. These
+requests exercised real production tokens through Kong and the deployed Auth
+service's token verification. No realm, ECS, or other service configuration was
+changed by the tests. This does not verify browser login/logout or business
+workflow authorization.
+
+Local validation: 13 mocked authentication checks passed, covering all three
+roles, identity/role mismatches, anonymous 200/403/network errors, redirect and
+timeout settings, caller credential preservation, and error redaction. PowerShell
+syntax validation and `git diff --check` passed.
+
+## SCRUM-85 production workflow smoke verification
+
+Run on **2026-11-20** against `https://retedai.diwaspandit.com.np` for both Kong
+and Keycloak, using the deployed `retedai` realm and `retedai-web` client.
+The existing `scripts/smoke_test.py` was executed without source changes through
+an in-memory Python wrapper. The wrapper verified AWS account `371892040181`
+and ECS stack `UPDATE_COMPLETE`, fetched the managed approver credential from
+the stack's Secrets Manager reference, and supplied it in memory. Passwords and
+tokens were not put in command arguments, printed, or saved. HTTP redirects were
+disabled for this run, and failure response bodies were suppressed.
+
+**Overall result: partial; the smoke test failed at case resolution (HTTP 422).**
+
+| Check | Result |
+| --- | --- |
+| Public home page through Kong | PASS; rendered `reTedAI` |
+| Keycloak approver password grant | PASS |
+| Authenticated `/api/auth/me` | PASS; approver role accepted by the script |
+| Authenticated case list | PASS; list returned |
+| Create and retrieve disposable case | PASS; created case was open |
+| Approve disposable case | PASS; returned approved status |
+| Resolve case with confirmed resolution | FAIL; `PATCH /api/cases/{id}` returned HTTP 422 |
+| Knowledge publication queue | Not verified; resolution step failed first |
+| Authenticated Knowledge search | PASS in a separate read-only follow-up; HTTP 200, empty list |
+
+Read-only ECS inspection showed Case still running task definition revision 1
+with image `retedai/demo/case:bc3fd11` (one desired/running task, none pending).
+The Case source at that commit forbids extra update fields and has no
+`resolution` field. The current smoke test sends that field as required by
+SCRUM-78. A read-only GET of the created case also showed that both `resolution`
+and `knowledge_sync` were absent. These findings identify a deployed Case version
+mismatch with SCRUM-78, rather than a SCRUM-85 Keycloak authentication failure.
+No service or smoke-test code was changed to bypass it.
+
+The run created case `2fed8b3e-1026-4309-8671-c041daa95745`, titled
+`Docker end-to-end smoke test`. Follow-up GET confirmed it remains **approved**;
+it was not deleted or modified further. The full script was not rerun, avoiding
+another disposable case. The separate Knowledge search returned zero results;
+this passes the script's response-shape assertion but does not verify seed data
+or search quality.
+
+Next: coordinate deployment of the SCRUM-78 Case/Knowledge implementation,
+including its database migrations and case-sync credential/client settings,
+then rerun the smoke test. That application deployment and any remaining
+SCRUM-88 seed/data verification need separate follow-up; they were not performed
+as part of this SCRUM-85 test. Browser login/logout and AI workflows are not
+covered by this script. No commits or pushes were made.
