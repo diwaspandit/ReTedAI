@@ -79,8 +79,7 @@ Parameters:
     Default: retedai-web
   KeycloakImage:
     Type: String
-    Default: quay.io/keycloak/keycloak:26.0.7
-    Description: Versioned Keycloak image URI; use a tag or digest, never latest.
+    Description: Versioned production image built from db/keycloak/production; use a tag or digest.
   KeycloakHostname:
     Type: String
     Default: https://retedai.diwaspandit.com.np
@@ -94,6 +93,22 @@ Parameters:
     Type: String
     Default: ''
     Description: Retained bootstrap secret ARN for stack recreation; blank creates a retained secret.
+  ExistingKeycloakAnalystSecretArn:
+    Type: String
+    Default: ''
+    Description: Retained analyst credential secret ARN for stack recreation.
+  ExistingKeycloakApproverSecretArn:
+    Type: String
+    Default: ''
+    Description: Retained approver credential secret ARN for stack recreation.
+  ExistingKeycloakAdminSecretArn:
+    Type: String
+    Default: ''
+    Description: Retained application admin credential secret ARN for stack recreation.
+  ExistingKeycloakCaseSyncSecretArn:
+    Type: String
+    Default: ''
+    Description: Retained retedai-case-sync client credential secret ARN for stack recreation.
 
 Resources:
   Cluster:
@@ -113,6 +128,10 @@ Resources:
         Hostname: !Ref KeycloakHostname
         DatabaseSecretArn: !Ref KeycloakDatabaseSecretArn
         ExistingBootstrapAdminSecretArn: !Ref ExistingKeycloakBootstrapAdminSecretArn
+        ExistingAnalystSecretArn: !Ref ExistingKeycloakAnalystSecretArn
+        ExistingApproverSecretArn: !Ref ExistingKeycloakApproverSecretArn
+        ExistingAdminSecretArn: !Ref ExistingKeycloakAdminSecretArn
+        ExistingCaseSyncSecretArn: !Ref ExistingKeycloakCaseSyncSecretArn
 
   KongStack:
     Type: AWS::CloudFormation::Stack
@@ -198,11 +217,13 @@ Resources:
         ContainerPort: '8001'
         Cpu: '256'
         Memory: '512'
+        CloudMapNamespaceName: !Ref CloudMapNamespaceName
         KeycloakUrl: !Ref KeycloakUrl
         KeycloakIssuer: !Ref KeycloakIssuer
         KeycloakRealm: !Ref KeycloakRealm
         KeycloakClientId: !Ref KeycloakClientId
         DatabaseUrlSecretArn: !Ref CaseDatabaseUrlSecretArn
+        CaseSyncClientSecretArn: !GetAtt KeycloakStack.Outputs.CaseSyncSecretArn
         AutoScalingMinCapacity: '1'
         AutoScalingMaxCapacity: '3'
         AutoScalingCpuTarget: '65'
@@ -289,3 +310,11 @@ Outputs:
     Value: !GetAtt KeycloakStack.Outputs.BootstrapAdminSecretArn
   KeycloakInternalUrl:
     Value: !Sub 'http://keycloak.${CloudMapNamespaceName}:8080'
+  KeycloakAnalystSecretArn:
+    Value: !GetAtt KeycloakStack.Outputs.AnalystSecretArn
+  KeycloakApproverSecretArn:
+    Value: !GetAtt KeycloakStack.Outputs.ApproverSecretArn
+  KeycloakAdminSecretArn:
+    Value: !GetAtt KeycloakStack.Outputs.AdminSecretArn
+  KeycloakCaseSyncSecretArn:
+    Value: !GetAtt KeycloakStack.Outputs.CaseSyncSecretArn

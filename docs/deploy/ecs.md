@@ -30,24 +30,26 @@ Supply these additional parent inputs:
 | --- | --- |
 | KeycloakDatabaseSecretArn | `KeycloakDatabaseSecretArn` output of the SCRUM-71 RDS stack; JSON keys `url`, `username`, `password`. Its JDBC URL already requires PostgreSQL TLS. |
 | KeycloakHostname | Public HTTPS origin, default `https://retedai.diwaspandit.com.np`; no trailing slash or realm path. |
-| KeycloakImage | Versioned image, default `quay.io/keycloak/keycloak:26.0.7`, matching local Compose. |
+| KeycloakImage | Required versioned production image built from `db/keycloak/production`; upstream Keycloak alone does not contain the production realm or startup checks. |
 | ExistingKeycloakBootstrapAdminSecretArn | Leave blank on the first deployment; supply the retained bootstrap secret ARN when recreating the stack against an existing database. JSON keys: `username`, `password`. |
+| ExistingKeycloakAnalystSecretArn, ExistingKeycloakApproverSecretArn, ExistingKeycloakAdminSecretArn | Optional retained application-user credential ARNs; leave blank to generate a separate secret for each account. |
+| ExistingKeycloakCaseSyncSecretArn | Optional retained `retedai-case-sync` credential ARN with `clientId` and `secret` JSON keys; blank generates a new client secret. |
 
 Run the existing `db/aws/init_rds.sh` before starting this service: the RDS
 template supplies credentials but the script creates the `keycloak` database.
 No new database or networking is provisioned. The execution role can read only
-the database secret and the selected bootstrap-admin secret. ECS injects their
+the database secret and the selected bootstrap-admin, application-user, and case-sync secrets. ECS injects their
 JSON fields as environment variables on Fargate platform 1.4.0. Outputs expose
 the bootstrap secret ARN, service name, and internal URL, never credentials.
 The generated master-realm bootstrap account is separate from application users;
 its password only creates the initial account and does not rotate an existing
 administrator when the task restarts.
 
-The upstream image runs `start`, with PostgreSQL, strict public HTTPS hostname,
+The production image runs `start --optimized --import-realm`, with PostgreSQL, strict public HTTPS hostname,
 dynamic private backchannel, and `xforwarded` proxy headers. Internal HTTP is
-enabled because TLS terminates at the existing ALB. `start` builds the selected
-database/health options during startup; it deliberately does not use
-`--optimized` without a prebuilt image. Health and metrics are enabled so
+enabled because TLS terminates at the existing ALB. The production Dockerfile
+prebuilds PostgreSQL, health, and metrics support without any credentials.
+Health and metrics are enabled so
 `/health/ready` includes the database connection check. ECS probes it on loopback
 port 9000 using Bash, without adding curl to the image, allowing 120 seconds for
 startup. The task has 0.5 vCPU, 2 GiB RAM, a maximum of 20 database connections,
@@ -63,9 +65,8 @@ There is no multi-node cache network configuration. Do not increase the capacity
 until cache transport, session behavior, and rolling updates are designed and
 tested together. In-progress login flows may need to restart after replacement.
 
-This step does not import or provision the application realm. Kong sign-in
-routes and trusted forwarded-header handling, repeatable realm provisioning,
-application user passwords, and deployed login verification remain later
+Kong sign-in routes and trusted forwarded-header handling, updates to existing
+realms, and deployed login verification remain later
 SCRUM-85 work. In particular, this service definition alone does not make public
 sign-in available. Keep the existing backend `KeycloakUrl` and `KeycloakIssuer`
 inputs aligned when that integration is performed. Local Compose is unchanged.
@@ -73,6 +74,71 @@ inputs aligned when that integration is performed. Local Compose is unchanged.
 References: [Keycloak 26.0 caching](https://github.com/keycloak/keycloak/blob/26.0.7/docs/guides/server/caching.adoc),
 [reverse proxy settings](https://github.com/keycloak/keycloak/blob/26.0.7/docs/guides/server/reverseproxy.adoc),
 and [database-aware health checks](https://github.com/keycloak/keycloak/blob/26.0.7/docs/guides/server/health.adoc).
+
+### Production realm and application credentials
+
+`db/keycloak/retedai-realm.json` remains the local development realm with its
+existing weak passwords. Compose still uses the upstream image and imports only
+top-level JSON files; the nested `production/` directory is not imported locally.
+The production image copies only `production/retedai-realm.json`, whose web client
+uses `https://retedai.diwaspandit.com.np` for its root URL and web origin, and
+`https://retedai.diwaspandit.com.np/*` for login and post-logout redirects. PKCE,
+the audience mapper, roles, and user identity fields are preserved.
+
+Build the image locally with no password build arguments:
+
+```sh
+docker build -t retedai-keycloak:<commit-sha> db/keycloak/production
+```
+
+Publish that image separately when authorized and supply its versioned URI as
+`KeycloakImage`. The three application passwords are independent, 32-character
+Secrets Manager generated values, distinct from the master-realm bootstrap
+account. ECS injects only their `password` fields into `RETEDAI_ANALYST_PASSWORD`,
+`RETEDAI_APPROVER_PASSWORD`, and `RETEDAI_ADMIN_PASSWORD`. The realm contains
+environment placeholders, never generated values; the entrypoint rejects missing,
+short, or unresolved values before Keycloak starts. Do not export a resolved realm
+or place production passwords in build arguments, command lines, logs, or Git.
+
+Record the `KeycloakAnalystSecretArn`, `KeycloakApproverSecretArn`, and
+`KeycloakAdminSecretArn` outputs. These secrets are retained on deletion,
+replacement, and rollback; pass them through the corresponding `Existing...`
+inputs when recreating the stack against the same database. Retrieve passwords
+through authorized Secrets Manager access for later sign-in verification.
+
+Startup import initializes a missing `retedai` realm. It skips an existing realm:
+changing a secret or replacing the image does not update existing users or client
+URLs. Existing development realms require an explicit Admin API migration/password
+reset using these secrets; do not delete a populated realm to re-import it. A
+repeatable migration remains a separate SCRUM-85 step. This also applies when
+adding the case-sync client to an already imported production realm.
+
+The production `retedai-case-sync` client preserves SCRUM-78's configuration:
+it is confidential, enables only service accounts, disables browser and password
+grants, and maps `retedai-web` into its access-token audience. Its service account
+has the existing `admin` realm role required by Knowledge's document publish and
+withdraw endpoints. The client secret is an independent, generated 32-character
+Secrets Manager value, injected into Keycloak as `RETEDAI_CASE_SYNC_CLIENT_SECRET`.
+The startup guard rejects a missing, short, or unresolved client secret. No
+development client secret is copied into the production image.
+
+`KeycloakCaseSyncSecretArn` exposes only the selected secret's ARN. Record it and
+reuse it through `ExistingKeycloakCaseSyncSecretArn` on stack recreation; the
+generated resource has the same deletion/replacement retention as the user
+secrets. Changing this secret alone does not rotate an existing Keycloak client.
+Use the Admin API to update the client and restart Case tasks to reload credentials
+when rotating it, allowing for the existing token cache.
+
+SCRUM-85's ECS wiring supplies Case with `KEYCLOAK_SYNC_CLIENT_ID`,
+`KEYCLOAK_SYNC_CLIENT_SECRET` (the same secret's `secret` JSON field), and the
+private `KNOWLEDGE_SERVICE_URL`. Among application services, only Case's execution
+role gains access to the client secret; Knowledge receives only `KEYCLOAK_ALLOWED_CLIENTS` containing
+`retedai-web` and `retedai-case-sync`. Knowledge still validates token signatures,
+issuer, audience, and roles through the unchanged verifier. These are deployment
+settings for SCRUM-78's existing interfaces; no Case/Knowledge application code,
+local realm, Compose, or other service configuration changes.
+
+Realm environment substitution follows [Keycloak's import guidance](https://www.keycloak.org/server/importExport#_using_environment_variables_within_the_realm_configuration_files).
 
 ### Preserve and reuse bootstrap credentials
 

@@ -26,9 +26,29 @@ Parameters:
     Type: String
     Default: ''
     Description: Optional retained secret ARN with username/password JSON keys; blank creates one.
+  ExistingAnalystSecretArn:
+    Type: String
+    Default: ''
+    Description: Optional retained analyst credential secret ARN; blank generates one.
+  ExistingApproverSecretArn:
+    Type: String
+    Default: ''
+    Description: Optional retained approver credential secret ARN; blank generates one.
+  ExistingAdminSecretArn:
+    Type: String
+    Default: ''
+    Description: Optional retained application admin credential secret ARN; blank generates one.
+  ExistingCaseSyncSecretArn:
+    Type: String
+    Default: ''
+    Description: Optional retained retedai-case-sync secret ARN with clientId/secret JSON keys.
 
 Conditions:
   CreateBootstrapAdminSecret: !Equals [!Ref ExistingBootstrapAdminSecretArn, '']
+  CreateAnalystSecret: !Equals [!Ref ExistingAnalystSecretArn, '']
+  CreateApproverSecret: !Equals [!Ref ExistingApproverSecretArn, '']
+  CreateAdminSecret: !Equals [!Ref ExistingAdminSecretArn, '']
+  CreateCaseSyncSecret: !Equals [!Ref ExistingCaseSyncSecretArn, '']
 
 Resources:
   BootstrapAdminSecret:
@@ -41,6 +61,58 @@ Resources:
       GenerateSecretString:
         SecretStringTemplate: '{"username":"bootstrap-admin"}'
         GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  AnalystSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: CreateAnalystSecret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Production retedai realm analyst credentials.
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"analyst"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  ApproverSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: CreateApproverSecret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Production retedai realm approver credentials.
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"approver"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  AdminSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: CreateAdminSecret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Production retedai realm application admin credentials (not the master-realm bootstrap).
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"admin"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  CaseSyncSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: CreateCaseSyncSecret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Production retedai-case-sync client credentials for SCRUM-78.
+      GenerateSecretString:
+        SecretStringTemplate: '{"clientId":"retedai-case-sync"}'
+        GenerateStringKey: secret
         PasswordLength: 32
         ExcludePunctuation: true
 
@@ -66,6 +138,10 @@ Resources:
                 Resource:
                   - !Ref DatabaseSecretArn
                   - !If [CreateBootstrapAdminSecret, !Ref BootstrapAdminSecret, !Ref ExistingBootstrapAdminSecretArn]
+                  - !If [CreateAnalystSecret, !Ref AnalystSecret, !Ref ExistingAnalystSecretArn]
+                  - !If [CreateApproverSecret, !Ref ApproverSecret, !Ref ExistingApproverSecretArn]
+                  - !If [CreateAdminSecret, !Ref AdminSecret, !Ref ExistingAdminSecretArn]
+                  - !If [CreateCaseSyncSecret, !Ref CaseSyncSecret, !Ref ExistingCaseSyncSecretArn]
 
   LogGroup:
     Type: AWS::Logs::LogGroup
@@ -97,9 +173,9 @@ Resources:
         - Name: keycloak
           Image: !Ref Image
           Essential: true
-          # The upstream image builds its postgres/health configuration at startup.
-          # No development mode, realm import, or dependency on a Compose volume.
-          Command: [start]
+          # Use the production image built from db/keycloak/production only.
+          # Startup import initializes a missing realm; existing realms are skipped.
+          Command: [start, --optimized, --import-realm]
           PortMappings:
             - ContainerPort: 8080
               Protocol: tcp
@@ -152,6 +228,26 @@ Resources:
                 - CreateBootstrapAdminSecret
                 - !Sub '${BootstrapAdminSecret}:password::'
                 - !Sub '${ExistingBootstrapAdminSecretArn}:password::'
+            - Name: RETEDAI_ANALYST_PASSWORD
+              ValueFrom: !If
+                - CreateAnalystSecret
+                - !Sub '${AnalystSecret}:password::'
+                - !Sub '${ExistingAnalystSecretArn}:password::'
+            - Name: RETEDAI_APPROVER_PASSWORD
+              ValueFrom: !If
+                - CreateApproverSecret
+                - !Sub '${ApproverSecret}:password::'
+                - !Sub '${ExistingApproverSecretArn}:password::'
+            - Name: RETEDAI_ADMIN_PASSWORD
+              ValueFrom: !If
+                - CreateAdminSecret
+                - !Sub '${AdminSecret}:password::'
+                - !Sub '${ExistingAdminSecretArn}:password::'
+            - Name: RETEDAI_CASE_SYNC_CLIENT_SECRET
+              ValueFrom: !If
+                - CreateCaseSyncSecret
+                - !Sub '${CaseSyncSecret}:secret::'
+                - !Sub '${ExistingCaseSyncSecretArn}:secret::'
           HealthCheck:
             Command:
               - CMD-SHELL
@@ -212,3 +308,11 @@ Outputs:
   BootstrapAdminSecretArn:
     Description: ARN only; retrieve credentials through authorized Secrets Manager access.
     Value: !If [CreateBootstrapAdminSecret, !Ref BootstrapAdminSecret, !Ref ExistingBootstrapAdminSecretArn]
+  AnalystSecretArn:
+    Value: !If [CreateAnalystSecret, !Ref AnalystSecret, !Ref ExistingAnalystSecretArn]
+  ApproverSecretArn:
+    Value: !If [CreateApproverSecret, !Ref ApproverSecret, !Ref ExistingApproverSecretArn]
+  AdminSecretArn:
+    Value: !If [CreateAdminSecret, !Ref AdminSecret, !Ref ExistingAdminSecretArn]
+  CaseSyncSecretArn:
+    Value: !If [CreateCaseSyncSecret, !Ref CaseSyncSecret, !Ref ExistingCaseSyncSecretArn]

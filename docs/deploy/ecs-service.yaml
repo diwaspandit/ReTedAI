@@ -87,21 +87,27 @@ Parameters:
   KnowledgeCacheUrlSecretArn:
     Type: String
     Default: ''
+  CaseSyncClientSecretArn:
+    Type: String
+    Default: ''
+    Description: Keycloak case-sync credential secret ARN; used only by the Case service.
 
 Conditions:
   IsKong: !Equals [!Ref ServiceName, kong]
   IsWeb: !Equals [!Ref ServiceName, web]
   IsAi: !Equals [!Ref ServiceName, ai]
   IsKnowledge: !Equals [!Ref ServiceName, knowledge]
+  IsCase: !Equals [!Ref ServiceName, case]
   IsGatewayOrWeb: !Or [!Condition IsKong, !Condition IsWeb]
   UsesKeycloak: !Not [!Condition IsGatewayOrWeb]
   CallsCase: !Or [!Condition IsGatewayOrWeb, !Condition IsAi, !Condition IsKnowledge]
-  CallsKnowledge: !Or [!Condition IsGatewayOrWeb, !Condition IsAi]
+  CallsKnowledge: !Or [!Condition IsGatewayOrWeb, !Condition IsAi, !Condition IsCase]
   HasDatabaseUrl: !Not [!Equals [!Ref DatabaseUrlSecretArn, '']]
   HasOpenAiApiKey: !Not [!Equals [!Ref OpenAiApiKeySecretArn, '']]
   HasAnthropicApiKey: !Not [!Equals [!Ref AnthropicApiKeySecretArn, '']]
   HasKnowledgeCacheUrl: !Not [!Equals [!Ref KnowledgeCacheUrlSecretArn, '']]
-  HasSecrets: !Or [!Condition HasDatabaseUrl, !Condition HasOpenAiApiKey, !Condition HasAnthropicApiKey, !Condition HasKnowledgeCacheUrl]
+  HasCaseSyncSecret: !And [!Condition IsCase, !Not [!Equals [!Ref CaseSyncClientSecretArn, '']]]
+  HasSecrets: !Or [!Condition HasDatabaseUrl, !Condition HasOpenAiApiKey, !Condition HasAnthropicApiKey, !Condition HasKnowledgeCacheUrl, !Condition HasCaseSyncSecret]
   HasTargetGroup: !Not [!Equals [!Ref TargetGroupArn, '']]
   AttachKongTargetGroup: !And [!Condition IsKong, !Condition HasTargetGroup]
 
@@ -136,6 +142,7 @@ Resources:
                     - !If [HasOpenAiApiKey, !Ref OpenAiApiKeySecretArn, !Ref 'AWS::NoValue']
                     - !If [HasAnthropicApiKey, !Ref AnthropicApiKeySecretArn, !Ref 'AWS::NoValue']
                     - !If [HasKnowledgeCacheUrl, !Ref KnowledgeCacheUrlSecretArn, !Ref 'AWS::NoValue']
+                    - !If [HasCaseSyncSecret, !Ref CaseSyncClientSecretArn, !Ref 'AWS::NoValue']
         - !Ref AWS::NoValue
 
   Discovery:
@@ -196,6 +203,16 @@ Resources:
               - UsesKeycloak
               - Name: KEYCLOAK_CLIENT_ID
                 Value: !Ref KeycloakClientId
+              - !Ref AWS::NoValue
+            - !If
+              - HasCaseSyncSecret
+              - Name: KEYCLOAK_SYNC_CLIENT_ID
+                Value: retedai-case-sync
+              - !Ref AWS::NoValue
+            - !If
+              - IsKnowledge
+              - Name: KEYCLOAK_ALLOWED_CLIENTS
+                Value: !Sub '${KeycloakClientId},retedai-case-sync'
               - !Ref AWS::NoValue
             - !If
               - IsGatewayOrWeb
@@ -280,6 +297,11 @@ Resources:
                 - Name: KNOWLEDGE_CACHE_URL
                   ValueFrom: !Ref KnowledgeCacheUrlSecretArn
                 - !Ref AWS::NoValue
+              - !If
+                - HasCaseSyncSecret
+                - Name: KEYCLOAK_SYNC_CLIENT_SECRET
+                  ValueFrom: !Sub '${CaseSyncClientSecretArn}:secret::'
+                - !Ref AWS::NoValue
             - !Ref AWS::NoValue
           HealthCheck:
             Command: !If
@@ -311,6 +333,7 @@ Resources:
       Cluster: !Ref ClusterName
       TaskDefinition: !Ref Task
       LaunchType: FARGATE
+      PlatformVersion: !If [HasCaseSyncSecret, '1.4.0', !Ref AWS::NoValue]
       # DesiredCount is intentionally omitted. Application Auto Scaling owns it.
       HealthCheckGracePeriodSeconds: !Ref HealthCheckGracePeriodSeconds
       DeploymentConfiguration:
