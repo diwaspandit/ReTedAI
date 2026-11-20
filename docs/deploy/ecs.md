@@ -12,13 +12,133 @@ uses the deployed Keycloak URL. Next.js embeds that public setting at build time
 
 The deployed scope contains six services because SCRUM-86 removed the former
 Automation and RabbitMQ components. They must not be reintroduced by this stack.
-Keycloak is also not part of this stack; SCRUM-85 owns its ECS service and must
-give it an explicit scaling policy when it is added.
+Keycloak has a separate nested template, `ecs-keycloak.yaml`, so its startup,
+health check, and single-instance deployment settings do not affect the six
+application services.
+
+## Keycloak service (SCRUM-85)
+
+The parent stack adds Keycloak to the existing cluster, private application
+subnets, task security group, and Cloud Map namespace as `keycloak.retedai.local`
+(or the configured namespace). No ALB target or public IP is added. The existing
+foundation already permits task-to-task traffic on 8080 and task-to-RDS traffic
+on 5432. The management port 9000 is checked inside the container only.
+
+Supply these additional parent inputs:
+
+| Input | Value |
+| --- | --- |
+| KeycloakDatabaseSecretArn | `KeycloakDatabaseSecretArn` output of the SCRUM-71 RDS stack; JSON keys `url`, `username`, `password`. Its JDBC URL already requires PostgreSQL TLS. |
+| KeycloakHostname | Public HTTPS origin, default `https://retedai.diwaspandit.com.np`; no trailing slash or realm path. |
+| KeycloakImage | Versioned image, default `quay.io/keycloak/keycloak:26.0.7`, matching local Compose. |
+| ExistingKeycloakBootstrapAdminSecretArn | Leave blank on the first deployment; supply the retained bootstrap secret ARN when recreating the stack against an existing database. JSON keys: `username`, `password`. |
+
+Run the existing `db/aws/init_rds.sh` before starting this service: the RDS
+template supplies credentials but the script creates the `keycloak` database.
+No new database or networking is provisioned. The execution role can read only
+the database secret and the selected bootstrap-admin secret. ECS injects their
+JSON fields as environment variables on Fargate platform 1.4.0. Outputs expose
+the bootstrap secret ARN, service name, and internal URL, never credentials.
+The generated master-realm bootstrap account is separate from application users;
+its password only creates the initial account and does not rotate an existing
+administrator when the task restarts.
+
+The upstream image runs `start`, with PostgreSQL, strict public HTTPS hostname,
+dynamic private backchannel, and `xforwarded` proxy headers. Internal HTTP is
+enabled because TLS terminates at the existing ALB. `start` builds the selected
+database/health options during startup; it deliberately does not use
+`--optimized` without a prebuilt image. Health and metrics are enabled so
+`/health/ready` includes the database connection check. ECS probes it on loopback
+port 9000 using Bash, without adding curl to the image, allowing 120 seconds for
+startup. The task has 0.5 vCPU, 2 GiB RAM, a maximum of 20 database connections,
+30-day logs, and 120 seconds for graceful shutdown.
+
+Single-instance operation is deliberate: the scalable target has minimum and
+maximum capacity one, without a hardcoded `DesiredCount` or a CPU scaling policy.
+Rolling updates stop the old task first (`MinimumHealthyPercent: 0`,
+`MaximumPercent: 100`), so login is briefly unavailable during replacement.
+Production Infinispan caching stays enabled; the `kubernetes` transport stack
+uses DNS_PING with Cloud Map A records instead of unsupported VPC multicast.
+There is no multi-node cache network configuration. Do not increase the capacity
+until cache transport, session behavior, and rolling updates are designed and
+tested together. In-progress login flows may need to restart after replacement.
+
+This step does not import or provision the application realm. Kong sign-in
+routes and trusted forwarded-header handling, repeatable realm provisioning,
+application user passwords, and deployed login verification remain later
+SCRUM-85 work. In particular, this service definition alone does not make public
+sign-in available. Keep the existing backend `KeycloakUrl` and `KeycloakIssuer`
+inputs aligned when that integration is performed. Local Compose is unchanged.
+
+References: [Keycloak 26.0 caching](https://github.com/keycloak/keycloak/blob/26.0.7/docs/guides/server/caching.adoc),
+[reverse proxy settings](https://github.com/keycloak/keycloak/blob/26.0.7/docs/guides/server/reverseproxy.adoc),
+and [database-aware health checks](https://github.com/keycloak/keycloak/blob/26.0.7/docs/guides/server/health.adoc).
+
+### Preserve and reuse bootstrap credentials
+
+The generated bootstrap secret has both `DeletionPolicy: Retain` and
+`UpdateReplacePolicy: Retain`. It survives stack deletion, creation rollback,
+or resource replacement. Retention does not reset a Keycloak password or
+automatically reconnect a recreated stack to the original secret.
+
+Record the `KeycloakBootstrapAdminSecretArn` output before deleting the stack.
+When recreating it against the same RDS database, pass that ARN as
+`ExistingKeycloakBootstrapAdminSecretArn`. The template reuses it for task
+injection, IAM permissions, and the output, without creating another secret.
+The existing secret remains externally managed and is not deleted by this stack.
+After a failed first deployment, locate the retained secret by its CloudFormation
+stack tags in Secrets Manager if no output was available. Reuse it on the retry.
+During ordinary updates, keep the existing parameter value; do not edit the
+generated password settings as a way to rotate an administrator's password.
+
+### Recover administrator access
+
+1. If the password was forgotten, first retrieve the selected secret through
+   authorized Secrets Manager access. Do not print it in logs or save it in the
+   repository. If another administrator can sign in, use that account to repair
+   access and keep the stored credentials in sync.
+2. If no administrator works and the secret is missing or no longer matches,
+   schedule Keycloak-only maintenance. Temporarily set its scalable target's
+   minimum and maximum to zero, an exception to normal one-instance operation.
+   Wait until the service has zero desired, running, and pending tasks. Stopping
+   an individual task is insufficient because ECS would replace it. All Keycloak
+   nodes must be stopped for offline recovery; leave other services running.
+3. Run one authorized, temporary Fargate task with the same Keycloak image,
+   `KC_DB=postgres`, database secret, private subnets, and task security group.
+   Replace both bootstrap secret references with a fresh recovery secret's
+   `username` and generated `password`, injected as `KC_BOOTSTRAP_ADMIN_USERNAME`
+   and `KC_BOOTSTRAP_ADMIN_PASSWORD`. Grant its execution role access to that
+   secret, and override only this task's command with:
+
+   ```text
+   bootstrap-admin user --username recovery-admin --password:env KC_BOOTSTRAP_ADMIN_PASSWORD --no-prompt=true
+   ```
+
+   Use an unused recovery username. Do not put the password in the command or
+   ordinary task environment overrides. Wait for the recovery task to exit
+   successfully before restarting the service.
+4. If the original secret is missing, first set
+   `ExistingKeycloakBootstrapAdminSecretArn` to the available recovery secret's
+   ARN so the service can inject credentials and start. Restore Keycloak's
+   scalable-target bounds to one and wait for a healthy task. Sign in as the
+   temporary recovery administrator to repair permanent admin
+   access, or reset `bootstrap-admin` to the generated password stored in the
+   retained secret. If the original secret cannot be recovered, create a new
+   secret with the repaired account's `username` and `password`, and configure
+   `ExistingKeycloakBootstrapAdminSecretArn` to use it. Merely changing the secret
+   and restarting Keycloak never resets a password in an existing master realm.
+5. Verify the repaired account works and that the deployed service uses the
+   permanent administrator secret, then delete the temporary recovery account,
+   temporary task definition, recovery secret, and temporary IAM access. Keep
+   the active administrator secret. Remove the initial temporary bootstrap
+   account once permanent admin access is established.
+
+Recovery follows [Keycloak 26.0's admin recovery procedure](https://github.com/keycloak/keycloak/blob/26.0.7/docs/guides/server/bootstrap-admin-recovery.adoc).
 
 ## Auto-scaling policies
 
 Every current ECS service is registered for the
-`ecs:service:DesiredCount` scalable dimension. All policies track the ECS
+`ecs:service:DesiredCount` scalable dimension. The six application policies track the ECS
 service's average CPU utilization, but their capacity bounds, targets, and
 cooldowns reflect their different workloads. The values below are initial
 operating points and should be reviewed against CloudWatch metrics after load
@@ -60,9 +180,10 @@ not set the steady-state task count.
 | OpenAiApiKeySecretArn, AnthropicApiKeySecretArn, KnowledgeCacheUrlSecretArn | Optional secret ARNs for the configured providers and shared cache. Each secret contains the raw value for its environment variable. |
 
 The stack creates IAM roles, so acknowledge `CAPABILITY_IAM` when creating the
-change set. It uses the foundation's private networking and leaves public ingress
-and Keycloak hosting to their respective tasks. Each nested service registers
-its own Application Auto Scaling target and target-tracking policy. AWS creates
+change set. It uses the foundation's private networking and the existing ALB
+for public ingress. Each application service registers its own Application
+Auto Scaling target and target-tracking policy; Keycloak registers a target
+bounded to one instance. AWS creates
 or reuses the ECS Application Auto Scaling service-linked role when the targets
 are registered.
 
@@ -194,11 +315,12 @@ test data is acceptable in the deployed environment.
 
 ## Verify after deployment
 
-1. In ECS, open the cluster from the stack output. Confirm all six services have
+1. In ECS, open the cluster from the stack output. Confirm the six application
+   services and Keycloak have
    completed their deployments and their running tasks report healthy. Check the
    service events and the service's CloudWatch log group if a task fails to start.
-2. In Cloud Map, open the foundation namespace. Verify the six names
-   (`kong`, `web`, `auth`, `case`, `ai`, and `knowledge`) have registered task instances.
+2. In Cloud Map, open the foundation namespace. Verify the seven names
+   (`kong`, `web`, `auth`, `case`, `ai`, `knowledge`, and `keycloak`) have registered task instances.
 3. In the `retedai-alb` target group, confirm that only Kong task IPs are
    registered on traffic port `8000` and report healthy through port `8100` at
    `/status/ready`.
@@ -221,13 +343,16 @@ test data is acceptable in the deployed environment.
 6. Sign in and open a case. Check saved analysis and Knowledge search with an
    authorized account to verify the database-backed paths as well.
 7. Verify each service's scaling target and policy. The first command must show
-   six targets with the documented minimum and maximum capacities; the second
+   seven targets with the documented minimum and maximum capacities, including
+   Keycloak's one-to-one bounds; the second
    must show six `TargetTrackingScaling` policies with different targets and
    cooldowns.
 
-   The repository's read-only verifier checks those values, each ECS service's
+   The repository's read-only verifier checks the six application policies and
+   each application service's
    desired and running counts, the target-tracking alarms, and every deployed
-   parent/nested template for a forbidden `DesiredCount` property:
+   parent/nested template for a forbidden `DesiredCount` property. Check Keycloak's
+   one-task bounds, health, and stop-first deployment settings separately:
 
    ```sh
    python -m pip install boto3

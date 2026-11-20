@@ -77,10 +77,42 @@ Parameters:
   KeycloakClientId:
     Type: String
     Default: retedai-web
+  KeycloakImage:
+    Type: String
+    Default: quay.io/keycloak/keycloak:26.0.7
+    Description: Versioned Keycloak image URI; use a tag or digest, never latest.
+  KeycloakHostname:
+    Type: String
+    Default: https://retedai.diwaspandit.com.np
+    AllowedPattern: '^https://[A-Za-z0-9.-]+$'
+    Description: Public HTTPS origin without a trailing slash or realm path.
+  KeycloakDatabaseSecretArn:
+    Type: String
+    MinLength: 1
+    Description: KeycloakDatabaseSecretArn output from the SCRUM-71 RDS stack.
+  ExistingKeycloakBootstrapAdminSecretArn:
+    Type: String
+    Default: ''
+    Description: Retained bootstrap secret ARN for stack recreation; blank creates a retained secret.
 
 Resources:
   Cluster:
     Type: AWS::ECS::Cluster
+
+  KeycloakStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ecs-keycloak.yaml
+      Parameters:
+        ClusterName: !Ref Cluster
+        ApplicationSubnetIds: !Join [',', !Ref ApplicationSubnetIds]
+        TaskSecurityGroupId: !Ref TaskSecurityGroupId
+        CloudMapNamespaceId: !Ref CloudMapNamespaceId
+        CloudMapNamespaceName: !Ref CloudMapNamespaceName
+        Image: !Ref KeycloakImage
+        Hostname: !Ref KeycloakHostname
+        DatabaseSecretArn: !Ref KeycloakDatabaseSecretArn
+        ExistingBootstrapAdminSecretArn: !Ref ExistingKeycloakBootstrapAdminSecretArn
 
   KongStack:
     Type: AWS::CloudFormation::Stack
@@ -251,3 +283,9 @@ Outputs:
     Value: !GetAtt AiStack.Outputs.ServiceName
   KnowledgeServiceName:
     Value: !GetAtt KnowledgeStack.Outputs.ServiceName
+  KeycloakServiceName:
+    Value: !GetAtt KeycloakStack.Outputs.ServiceName
+  KeycloakBootstrapAdminSecretArn:
+    Value: !GetAtt KeycloakStack.Outputs.BootstrapAdminSecretArn
+  KeycloakInternalUrl:
+    Value: !Sub 'http://keycloak.${CloudMapNamespaceName}:8080'
