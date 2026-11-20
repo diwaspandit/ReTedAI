@@ -2,18 +2,23 @@
 set -euo pipefail
 
 if [[ "${1:-}" == "--help" ]]; then
-  echo "Usage: bash scripts/push-images.sh REGION ECR_STACK PUBLIC_KEYCLOAK_URL"
+  echo "Usage: bash scripts/push-images.sh REGION ECR_STACK PUBLIC_KEYCLOAK_URL|--keycloak-only"
   echo "Example: bash scripts/push-images.sh us-east-2 retedai-ecr https://retedai.diwaspandit.com.np"
+  echo "Keycloak only: bash scripts/push-images.sh us-east-2 retedai-ecr --keycloak-only"
   exit 0
 fi
 if [[ $# -ne 3 ]]; then
-  echo "Usage: bash scripts/push-images.sh REGION ECR_STACK PUBLIC_KEYCLOAK_URL" >&2
+  echo "Usage: bash scripts/push-images.sh REGION ECR_STACK PUBLIC_KEYCLOAK_URL|--keycloak-only" >&2
   exit 1
 fi
 
 region=$1
 ecr_stack=$2
 keycloak_url=$3
+keycloak_only=false
+if [[ "$3" == --keycloak-only ]]; then
+  keycloak_only=true
+fi
 repo_root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 cd "$repo_root"
 
@@ -26,7 +31,7 @@ if [[ -n "$(git status --porcelain)" ]]; then
   echo "Commit or set aside local changes before publishing a SHA-tagged build." >&2
   exit 1
 fi
-if [[ "$keycloak_url" != https://* ]]; then
+if [[ "$keycloak_only" == false && "$keycloak_url" != https://* ]]; then
   echo "Supply the public HTTPS Keycloak base URL." >&2
   exit 1
 fi
@@ -43,6 +48,9 @@ images=(
   'AiRepositoryUri services/ai'
   'KnowledgeRepositoryUri services/knowledge'
 )
+if [[ "$keycloak_only" == true ]]; then
+  images=('KeycloakRepositoryUri db/keycloak/production')
+fi
 image_uris=()
 contexts=()
 published=()
@@ -87,14 +95,16 @@ done
 aws ecr get-login-password --region "$region" |
   docker login --username AWS --password-stdin "$registry"
 
-# A published Web image must have the same baked-in login configuration.
-web_image=${image_uris[1]}
-if [[ "${published[1]}" == true ]]; then
-  docker pull --platform linux/amd64 "$web_image"
-  stored_url=$(docker image inspect --format '{{ index .Config.Labels "ai.retedai.keycloak-url" }}' "$web_image")
-  if [[ "$stored_url" != "$keycloak_url" ]]; then
-    echo "Published Web image has different or unrecorded Keycloak settings. Use a new commit tag." >&2
-    exit 1
+if [[ "$keycloak_only" == false ]]; then
+  # A published Web image must have the same baked-in login configuration.
+  web_image=${image_uris[1]}
+  if [[ "${published[1]}" == true ]]; then
+    docker pull --platform linux/amd64 "$web_image"
+    stored_url=$(docker image inspect --format '{{ index .Config.Labels "ai.retedai.keycloak-url" }}' "$web_image")
+    if [[ "$stored_url" != "$keycloak_url" ]]; then
+      echo "Published Web image has different or unrecorded Keycloak settings. Use a new commit tag." >&2
+      exit 1
+    fi
   fi
 fi
 
@@ -110,12 +120,14 @@ for i in "${!image_uris[@]}"; do
   docker buildx build "${build_args[@]}" "${contexts[$i]}"
 done
 
-# Check that the final Web image excludes test dependencies.
-test_packages=$(docker run --rm --platform linux/amd64 --network none --entrypoint sh "$web_image" -c \
-  'find /app/node_modules -type d \( -name vitest -o -name @vitest -o -name @testing-library \) -print')
-if [[ -n "$test_packages" ]]; then
-  printf 'Web runtime contains test packages:\n%s\n' "$test_packages" >&2
-  exit 1
+if [[ "$keycloak_only" == false ]]; then
+  # Check that the final Web image excludes test dependencies.
+  test_packages=$(docker run --rm --platform linux/amd64 --network none --entrypoint sh "$web_image" -c \
+    'find /app/node_modules -type d \( -name vitest -o -name @vitest -o -name @testing-library \) -print')
+  if [[ -n "$test_packages" ]]; then
+    printf 'Web runtime contains test packages:\n%s\n' "$test_packages" >&2
+    exit 1
+  fi
 fi
 
 # Rerun with the same commit and inputs to finish an interrupted publication.

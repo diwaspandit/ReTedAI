@@ -4,6 +4,9 @@ Publish six images from the repository's Dockerfiles. SCRUM-86 removed Automatio
 Kong uses the custom gateway image with its routing template and startup script.
 The ECR repositories are defined in `ecr.yaml`.
 
+SCRUM-85 adds a separate production Keycloak repository and an explicit
+Keycloak-only publishing mode. The existing six-image command is unchanged.
+
 ## Prerequisites
 
 - Docker Desktop is running, and Docker Buildx is available.
@@ -18,6 +21,40 @@ Its defaults create `retedai/demo/<service>` repositories, enable scan-on-push
 and immutable tags, and retain the newest ten images. Repositories are retained
 if the stack is deleted. After teardown, check for those retained resources
 before creating another stack with the same repository names.
+
+### Production Keycloak (SCRUM-85)
+
+Before publishing Keycloak, update the existing `retedai-ecr` stack with the
+current `ecr.yaml` when authorized. Review the change set: it should add only
+`KeycloakRepository` and its URI output; the six existing repositories are
+unchanged. The new repository has the same encryption, immutable tags,
+scan-on-push, lifecycle, and retention settings as the others. No repository is
+created by the publishing script.
+
+From a clean, committed revision, publish only Keycloak using Git Bash or Bash:
+
+```sh
+bash scripts/push-images.sh us-east-2 retedai-ecr --keycloak-only
+```
+
+This mode reads `KeycloakRepositoryUri`, builds `db/keycloak/production` for
+`linux/amd64`, and publishes the custom optimized image with the full commit SHA
+tag. It does not build, pull, inspect, or publish any of the six application
+images. It uses the same account/region checks, repository checks, password-stdin
+ECR login, existing-image reuse, interrupted-run recovery, and digest reporting
+as the application publisher. Use the printed image URI/digest for the ECS
+`KeycloakImage` input; publishing does not update ECS.
+
+The image contains the production realm and startup guard. Database, bootstrap,
+user, and client credentials are injected by ECS from Secrets Manager at runtime;
+none are requested or passed to the build. Keycloak's runtime hostname comes
+from the ECS configuration, so this mode needs no public-URL build argument.
+RDS initialization can be verified separately before deployment; it is not
+required to build the image.
+
+Local publisher tests use fake AWS, Docker, and Git commands and do not publish:
+`python -B -m unittest discover -s scripts/tests -p test_push_images.py -v`.
+The publisher's LF line endings are enforced by `scripts/.gitattributes`.
 
 ## Build and push
 
