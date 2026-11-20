@@ -2,57 +2,18 @@
 
 import { authenticatedFetch } from "@/lib/authenticated-fetch";
 
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import {
+  hasKnowledgeResultDetail,
+  KnowledgeResultCard,
+  KnowledgeResultDetailView,
+  type KnowledgeResultDetail,
+  type KnowledgeSearchResult,
+} from "@/components/KnowledgeResult";
 
 const SEARCH_PAGE_SIZE = 10;
 
-type SearchResult = {
-  id: string;
-  title: string;
-  content: string;
-  score: number;
-  source_ref?: string | null;
-  type?: string;
-  snippet?: string;
-  relevanceScore?: number;
-};
-
-type KnowledgeResultDetail = {
-  id: string;
-  title: string;
-  content: string;
-  type?: string;
-  source_ref?: string | null;
-};
-
-function sourceLabel(type: string | undefined): string {
-  switch (type) {
-    case "past_case":
-      return "Previous case";
-    case "runbook":
-      return "Runbook";
-    case "doc":
-      return "Document";
-    default:
-      return "Knowledge result";
-  }
-}
-
-function hasKnowledgeResultDetail(value: unknown): value is KnowledgeResultDetail {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "id" in value &&
-    typeof value.id === "string" &&
-    "title" in value &&
-    typeof value.title === "string" &&
-    "content" in value &&
-    typeof value.content === "string" &&
-    value.content.trim().length > 0 &&
-    (!("type" in value) || typeof value.type === "string") &&
-    (!("source_ref" in value) || value.source_ref === null || typeof value.source_ref === "string")
-  );
-}
+type SearchResult = KnowledgeSearchResult;
 
 function resultDetailError(status: number): string {
   if (status === 404) return "This knowledge result is no longer available.";
@@ -62,34 +23,6 @@ function resultDetailError(status: number): string {
 
 function hasTitle(value: unknown): value is { title: string } {
   return typeof value === "object" && value !== null && "title" in value && typeof value.title === "string";
-}
-
-function renderSnippet(snippet: string): ReactNode[] {
-  const parts = snippet.split(/(<mark>|<\/mark>)/g);
-  let highlighted = false;
-
-  return parts.map((part, index) => {
-    if (part === "<mark>") {
-      highlighted = true;
-      return null;
-    }
-    if (part === "</mark>") {
-      highlighted = false;
-      return null;
-    }
-
-    const text = part.replace(/&(lt|gt|quot|#x27|amp);/g, (entity) => {
-      switch (entity) {
-        case "&lt;": return "<";
-        case "&gt;": return ">";
-        case "&quot;": return '"';
-        case "&#x27;": return "'";
-        default: return "&";
-      }
-    });
-
-    return highlighted ? <mark key={index}>{text}</mark> : text;
-  });
 }
 
 export default function KnowledgePage() {
@@ -308,70 +241,30 @@ export default function KnowledgePage() {
         </div>
       )}
       {selectedResult ? (
-        <section className="knowledgeResult knowledgeResultDetail" aria-labelledby="knowledge-detail-heading">
-          <div className="knowledgeResultMeta">
-            <span className="knowledgeType">{sourceLabel(selectedResult.type)}</span>
-            <span className="knowledgeRelevance">
-              Relevance {(selectedResult.relevanceScore ?? selectedResult.score).toFixed(2)}
-            </span>
-          </div>
-          <h3 id="knowledge-detail-heading" ref={detailHeadingRef} tabIndex={-1}>
-            {selectedResultDetail?.title ?? selectedResult.title}
-          </h3>
-          {detailLoading && <p className="knowledgeMessage" role="status">Loading result details…</p>}
-          {detailError && <p className="knowledgeMessage knowledgeError" role="alert">{detailError}</p>}
-          {selectedResultDetail && (
-            <p className="knowledgeDetailContent">{selectedResultDetail.content}</p>
-          )}
-          <span className="knowledgeResultId">ID: {selectedResultDetail?.id ?? selectedResult.id}</span>
-          {(selectedResultDetail?.source_ref ?? selectedResult.source_ref) && (
-            <span className="knowledgeSourceReference">
-              Source reference: {selectedResultDetail?.source_ref ?? selectedResult.source_ref}
-            </span>
-          )}
-          <button
-            className="knowledgeBackButton"
-            type="button"
-            onClick={returnToSearchResults}
-          >
-            Back to search results
-          </button>
-        </section>
+        <KnowledgeResultDetailView
+          result={selectedResult}
+          detail={selectedResultDetail}
+          loading={detailLoading}
+          error={detailError}
+          onBack={returnToSearchResults}
+          backLabel="Back to search results"
+          headingRef={detailHeadingRef}
+        />
       ) : results.length > 0 && (
         <section className="knowledgeResults" aria-label="Knowledge search results">
           {results.map((result) => (
-            <article className="knowledgeResult" key={result.id}>
-              <div className="knowledgeResultMeta">
-                <span className="knowledgeType">{sourceLabel(result.type)}</span>
-                <span className="knowledgeRelevance">
-                  Relevance {(result.relevanceScore ?? result.score).toFixed(2)}
-                </span>
-              </div>
-              <h3>{result.title}</h3>
-              <p>{result.snippet !== undefined ? renderSnippet(result.snippet) : result.content}</p>
-              <span className="knowledgeResultId">ID: {result.id}</span>
-              {result.source_ref && (
-                <span className="knowledgeSourceReference">
-                  Source reference: {result.source_ref}
-                </span>
-              )}
-              {typeof result.content === "string" && result.content.trim() && (
-                <button
-                  className="knowledgeOpenButton"
-                  type="button"
-                  ref={(button) => {
-                    if (button) {
-                      resultButtonsRef.current.set(result.id, button);
-                    } else {
-                      resultButtonsRef.current.delete(result.id);
-                    }
-                  }}
-                  onClick={() => openResult(result)}
-                >
-                  Open result
-                </button>
-              )}
-            </article>
+            <KnowledgeResultCard
+              key={result.id}
+              result={result}
+              openButtonRef={(button) => {
+                if (button) {
+                  resultButtonsRef.current.set(result.id, button);
+                } else {
+                  resultButtonsRef.current.delete(result.id);
+                }
+              }}
+              onOpen={() => void openResult(result)}
+            />
           ))}
         </section>
       )}
