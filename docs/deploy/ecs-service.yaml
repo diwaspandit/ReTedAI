@@ -27,6 +27,15 @@ Parameters:
   VpcResolverAddress:
     Type: String
     Default: ''
+  KongTrustedProxyCidrs:
+    Type: String
+    Default: ''
+    Description: ALB subnet CIDRs trusted for forwarded headers; supplied only to Kong.
+  KeycloakPublicUrl:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^https://[A-Za-z0-9.-]+$'
+    Description: Configured Keycloak HTTPS origin; supplied only to Kong to pin upstream host headers.
   TargetGroupArn:
     Type: String
     Default: ''
@@ -87,21 +96,27 @@ Parameters:
   KnowledgeCacheUrlSecretArn:
     Type: String
     Default: ''
+  CaseSyncClientSecretArn:
+    Type: String
+    Default: ''
+    Description: Keycloak case-sync credential secret ARN; used only by the Case service.
 
 Conditions:
   IsKong: !Equals [!Ref ServiceName, kong]
   IsWeb: !Equals [!Ref ServiceName, web]
   IsAi: !Equals [!Ref ServiceName, ai]
   IsKnowledge: !Equals [!Ref ServiceName, knowledge]
+  IsCase: !Equals [!Ref ServiceName, case]
   IsGatewayOrWeb: !Or [!Condition IsKong, !Condition IsWeb]
   UsesKeycloak: !Not [!Condition IsGatewayOrWeb]
   CallsCase: !Or [!Condition IsGatewayOrWeb, !Condition IsAi, !Condition IsKnowledge]
-  CallsKnowledge: !Or [!Condition IsGatewayOrWeb, !Condition IsAi]
+  CallsKnowledge: !Or [!Condition IsGatewayOrWeb, !Condition IsAi, !Condition IsCase]
   HasDatabaseUrl: !Not [!Equals [!Ref DatabaseUrlSecretArn, '']]
   HasOpenAiApiKey: !Not [!Equals [!Ref OpenAiApiKeySecretArn, '']]
   HasAnthropicApiKey: !Not [!Equals [!Ref AnthropicApiKeySecretArn, '']]
   HasKnowledgeCacheUrl: !Not [!Equals [!Ref KnowledgeCacheUrlSecretArn, '']]
-  HasSecrets: !Or [!Condition HasDatabaseUrl, !Condition HasOpenAiApiKey, !Condition HasAnthropicApiKey, !Condition HasKnowledgeCacheUrl]
+  HasCaseSyncSecret: !And [!Condition IsCase, !Not [!Equals [!Ref CaseSyncClientSecretArn, '']]]
+  HasSecrets: !Or [!Condition HasDatabaseUrl, !Condition HasOpenAiApiKey, !Condition HasAnthropicApiKey, !Condition HasKnowledgeCacheUrl, !Condition HasCaseSyncSecret]
   HasTargetGroup: !Not [!Equals [!Ref TargetGroupArn, '']]
   AttachKongTargetGroup: !And [!Condition IsKong, !Condition HasTargetGroup]
 
@@ -136,6 +151,7 @@ Resources:
                     - !If [HasOpenAiApiKey, !Ref OpenAiApiKeySecretArn, !Ref 'AWS::NoValue']
                     - !If [HasAnthropicApiKey, !Ref AnthropicApiKeySecretArn, !Ref 'AWS::NoValue']
                     - !If [HasKnowledgeCacheUrl, !Ref KnowledgeCacheUrlSecretArn, !Ref 'AWS::NoValue']
+                    - !If [HasCaseSyncSecret, !Ref CaseSyncClientSecretArn, !Ref 'AWS::NoValue']
         - !Ref AWS::NoValue
 
   Discovery:
@@ -198,6 +214,16 @@ Resources:
                 Value: !Ref KeycloakClientId
               - !Ref AWS::NoValue
             - !If
+              - HasCaseSyncSecret
+              - Name: KEYCLOAK_SYNC_CLIENT_ID
+                Value: retedai-case-sync
+              - !Ref AWS::NoValue
+            - !If
+              - IsKnowledge
+              - Name: KEYCLOAK_ALLOWED_CLIENTS
+                Value: !Sub '${KeycloakClientId},retedai-case-sync'
+              - !Ref AWS::NoValue
+            - !If
               - IsGatewayOrWeb
               - Name: AUTH_SERVICE_URL
                 Value: !Sub 'http://auth.${CloudMapNamespaceName}:8005'
@@ -221,6 +247,31 @@ Resources:
               - IsKong
               - Name: WEB_SERVICE_URL
                 Value: !Sub 'http://web.${CloudMapNamespaceName}:3000'
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KEYCLOAK_SERVICE_URL
+                Value: !Sub 'http://keycloak.${CloudMapNamespaceName}:8080'
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KEYCLOAK_PUBLIC_URL
+                Value: !Ref KeycloakPublicUrl
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_TRUSTED_IPS
+                Value: !Ref KongTrustedProxyCidrs
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_REAL_IP_HEADER
+                Value: X-Forwarded-For
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_REAL_IP_RECURSIVE
+                Value: 'on'
               - !Ref AWS::NoValue
             - !If
               - IsKong
@@ -280,6 +331,11 @@ Resources:
                 - Name: KNOWLEDGE_CACHE_URL
                   ValueFrom: !Ref KnowledgeCacheUrlSecretArn
                 - !Ref AWS::NoValue
+              - !If
+                - HasCaseSyncSecret
+                - Name: KEYCLOAK_SYNC_CLIENT_SECRET
+                  ValueFrom: !Sub '${CaseSyncClientSecretArn}:secret::'
+                - !Ref AWS::NoValue
             - !Ref AWS::NoValue
           HealthCheck:
             Command: !If
@@ -311,6 +367,7 @@ Resources:
       Cluster: !Ref ClusterName
       TaskDefinition: !Ref Task
       LaunchType: FARGATE
+      PlatformVersion: !If [HasCaseSyncSecret, '1.4.0', !Ref AWS::NoValue]
       # DesiredCount is intentionally omitted. Application Auto Scaling owns it.
       HealthCheckGracePeriodSeconds: !Ref HealthCheckGracePeriodSeconds
       DeploymentConfiguration:
