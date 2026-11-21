@@ -378,6 +378,11 @@ Verified live on November 18, 2026. All SCRUM-81 acceptance checks pass.
 
 ## Cost and teardown notes
 
+The full cost-control and teardown runbook is
+[`cost-and-teardown.md`](cost-and-teardown.md): daily burn, remaining runway,
+shallow and deep teardown procedures, the rebuild procedure, and the budget
+monitoring cadence. The notes below are the ALB-specific points that feed it.
+
 - ACM's non-exportable public certificate for the ALB has no additional charge.
 - The ALB begins incurring charges when it is created, even if its target group
   is empty. Deploy it close to the SCRUM-82 integration window.

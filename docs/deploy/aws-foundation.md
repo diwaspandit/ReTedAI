@@ -232,6 +232,11 @@ aws cloudformation deploy \
 
 ## Teardown
 
+This section covers the foundation stack only. For the whole environment,
+including when to tear down, what persists, the rebuild procedure and the
+cost figures behind those choices, see
+[`cost-and-teardown.md`](cost-and-teardown.md).
+
 Delete consumers before deleting the foundation. The required order is:
 
 1. ECS services and Cloud Map service registrations.
