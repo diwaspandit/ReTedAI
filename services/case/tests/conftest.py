@@ -13,9 +13,21 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from app import main
+from app import engineer_directory, main
 from shared.auth import TokenVerifier, get_verifier
-from fakes import MemoryCaseRepository
+from fakes import TEST_ENGINEERS, MemoryCaseRepository
+
+
+@pytest.fixture(autouse=True)
+def engineers(request, monkeypatch) -> list:
+    """Every test assigns from the same fixed engineers instead of asking Keycloak.
+
+    Patched on the directory module, which both the routes and the repository read
+    through. Tests marked real_engineer_directory exercise the real directory.
+    """
+    if request.node.get_closest_marker("real_engineer_directory") is None:
+        monkeypatch.setattr(engineer_directory, "list_engineers", lambda: list(TEST_ENGINEERS))
+    return TEST_ENGINEERS
 
 
 @pytest.fixture

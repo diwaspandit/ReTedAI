@@ -12,10 +12,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from shared.auth import CurrentUser
-from app.db import AVAILABLE_ENGINEERS
 from app.db import repository as real_repository
 from app.main import app
 from app.schemas import CreateCaseRequest
+from fakes import TEST_ENGINEERS
 
 pytestmark = [
     pytest.mark.integration,
@@ -23,8 +23,8 @@ pytestmark = [
 ]
 
 ANALYST = CurrentUser(id="assignment-integration", roles=["analyst"])
-MAYA = AVAILABLE_ENGINEERS[0]
-NOAH = AVAILABLE_ENGINEERS[1]
+MAYA = TEST_ENGINEERS[0]
+NOAH = TEST_ENGINEERS[1]
 
 
 @pytest.fixture(autouse=True)

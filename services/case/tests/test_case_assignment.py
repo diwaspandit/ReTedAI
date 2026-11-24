@@ -14,13 +14,14 @@ from fastapi.testclient import TestClient
 
 from app import main
 from shared.auth import CurrentUser
-from app.db import AVAILABLE_ENGINEERS, CaseRepository
+from app.db import CaseRepository
 from app.models import Case
 from app.schemas import CreateCaseRequest
+from fakes import TEST_ENGINEERS
 
 CASE_ID = "00000000-0000-0000-0000-000000000077"
-MAYA = AVAILABLE_ENGINEERS[0]
-NOAH = AVAILABLE_ENGINEERS[1]
+MAYA = TEST_ENGINEERS[0]
+NOAH = TEST_ENGINEERS[1]
 
 
 def make_case(engineer=None) -> Case:
@@ -257,7 +258,7 @@ def test_available_engineers_are_listed(client) -> None:
     response = client.get("/engineers")
 
     assert response.status_code == 200
-    assert [item["id"] for item in response.json()] == [item.id for item in AVAILABLE_ENGINEERS]
+    assert [item["id"] for item in response.json()] == [item.id for item in TEST_ENGINEERS]
 
 
 def test_retrieved_case_keeps_its_current_assignment(client, repository, monkeypatch) -> None:
