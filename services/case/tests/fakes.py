@@ -8,7 +8,15 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from app.db import CaseRepository
-from app.models import Action, Case
+from app.models import Action, Case, Engineer
+
+
+# The engineers every test can assign, standing in for the Keycloak group (see conftest.py).
+TEST_ENGINEERS = [
+    Engineer(id="maya-chen", name="Maya Chen", role="Platform engineer"),
+    Engineer(id="noah-williams", name="Noah Williams", role="Systems engineer"),
+    Engineer(id="sofia-patel", name="Sofia Patel", role="Application engineer"),
+]
 
 
 class MemoryCaseRepository(CaseRepository):

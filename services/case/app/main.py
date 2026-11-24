@@ -7,7 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from shared.auth import CurrentUser, get_current_user, require_roles
 
 from . import sync
-from .db import AVAILABLE_ENGINEERS, repository
+from .db import repository
+from .engineer_directory import EngineerDirectoryUnavailable
 from .events import emit_case_created
 from .models import Case, Engineer
 from .schemas import (
@@ -65,6 +66,16 @@ def parse_case_id(case_id: str) -> UUID:
         return UUID(case_id)
     except ValueError as error:
         raise HTTPException(status_code=404, detail="Case not found") from error
+
+
+def available_engineers() -> list[Engineer]:
+    """The engineers a case can be assigned to; 503 when Keycloak cannot say who they are."""
+    try:
+        return repository.engineers()
+    except EngineerDirectoryUnavailable as error:
+        raise HTTPException(
+            status_code=503, detail="The engineer directory is unavailable"
+        ) from error
 
 
 @app.get("/", dependencies=[Depends(get_current_user)])
@@ -147,7 +158,9 @@ def assign_case(
 ) -> AssignCaseResponse:
     """Persist the current assignee and append an assignment audit action."""
     parsed_case_id = parse_case_id(case_id)
-    engineer = next((item for item in AVAILABLE_ENGINEERS if item.id == payload.assignee_id), None)
+    engineer = next(
+        (item for item in available_engineers() if item.id == payload.assignee_id), None
+    )
     if engineer is None:
         raise HTTPException(status_code=422, detail="Assignee is not an available engineer")
 
@@ -304,7 +317,7 @@ def update_case(
 
 @app.get("/engineers", response_model=list[Engineer], dependencies=[Depends(get_current_user)])
 def list_engineers() -> list[Engineer]:
-    return repository.engineers()
+    return available_engineers()
 
 
 @app.post("/cases/{case_id}/approve", response_model=Case)

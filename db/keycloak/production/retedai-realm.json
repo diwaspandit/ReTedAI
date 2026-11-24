@@ -80,6 +80,7 @@
       ]
     }
   ],
+  "groups": [{ "name": "Test-SWE" }],
   "users": [
     {
       "username": "analyst",
@@ -115,7 +116,10 @@
       "username": "service-account-retedai-case-sync",
       "enabled": true,
       "serviceAccountClientId": "retedai-case-sync",
-      "realmRoles": ["admin"]
+      "realmRoles": ["admin"],
+      "clientRoles": {
+        "realm-management": ["view-users", "query-groups"]
+      }
     }
   ]
 }

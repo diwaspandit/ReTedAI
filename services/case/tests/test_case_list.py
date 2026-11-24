@@ -19,8 +19,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
-from app.db import AVAILABLE_ENGINEERS
 from app.models import Action, Case
+from fakes import TEST_ENGINEERS
 
 
 def make_case(
@@ -32,7 +32,7 @@ def make_case(
     assigned_to: str | None = None,
 ) -> Case:
     created = datetime(2026, 9, 28, 12, 0, tzinfo=timezone.utc) - timedelta(minutes=minutes_old)
-    engineer = next((item for item in AVAILABLE_ENGINEERS if item.id == assigned_to), None)
+    engineer = next((item for item in TEST_ENGINEERS if item.id == assigned_to), None)
     return Case(
         id=case_id,
         title=title,
@@ -64,7 +64,7 @@ class FakeRepository:
         return self.cases.get(case_id)
 
     def engineers(self):
-        return AVAILABLE_ENGINEERS.copy()
+        return list(TEST_ENGINEERS)
 
     def approve(self, case_id: str, payload, user) -> Case | None:
         item = self.cases.get(case_id)

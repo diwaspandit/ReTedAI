@@ -95,9 +95,15 @@
       ]
     }
   ],
+  "groups": [
+    {
+      "name": "Test-SWE"
+    }
+  ],
   "users": [
     {
       "username": "analyst",
+      "groups": ["/Test-SWE"],
       "email": "analyst@retedai.local",
       "firstName": "Test",
       "lastName": "Analyst",
@@ -116,6 +122,7 @@
     },
     {
       "username": "approver",
+      "groups": ["/Test-SWE"],
       "email": "approver@retedai.local",
       "firstName": "Test",
       "lastName": "Approver",
@@ -134,6 +141,7 @@
     },
     {
       "username": "admin",
+      "groups": ["/Test-SWE"],
       "email": "admin@retedai.local",
       "firstName": "Test",
       "lastName": "Admin",
@@ -156,7 +164,13 @@
       "serviceAccountClientId": "retedai-case-sync",
       "realmRoles": [
         "admin"
-      ]
+      ],
+      "clientRoles": {
+        "realm-management": [
+          "view-users",
+          "query-groups"
+        ]
+      }
     }
   ]
 }

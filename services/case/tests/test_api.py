@@ -271,8 +271,9 @@ def test_update_case_transaction_and_audit(monkeypatch, case_exists) -> None:
     from datetime import datetime, timezone
     from unittest.mock import MagicMock
     from app import main
-    from app.db import AVAILABLE_ENGINEERS, CaseRepository
+    from app.db import CaseRepository
     from app.models import Case
+    from fakes import TEST_ENGINEERS
 
     repository = CaseRepository()
     connection = MagicMock()
@@ -295,7 +296,7 @@ def test_update_case_transaction_and_audit(monkeypatch, case_exists) -> None:
     )
     item = Case(
         id=case_id, title="Updated title", description="Existing description stays.",
-        priority="critical", status="open", assigned_engineer=AVAILABLE_ENGINEERS[0],
+        priority="critical", status="open", assigned_engineer=TEST_ENGINEERS[0],
         created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc),
     )
     monkeypatch.setattr(repository, "get", lambda _: item)
