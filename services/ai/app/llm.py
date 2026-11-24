@@ -7,8 +7,8 @@ from pydantic import ValidationError
 from .prompts import SYSTEM_PROMPT
 from .schemas import AnalysisResult
 
-OPENAI_TIMEOUT_SECONDS = 30
-OPENAI_MAX_RETRIES = 1
+OPENAI_TIMEOUT_SECONDS = 50
+OPENAI_MAX_RETRIES = 0
 
 
 class AnalysisProviderError(Exception):
@@ -69,6 +69,7 @@ async def call_openai_analysis(prompt: str) -> tuple[AnalysisResult, str]:
                 instructions=SYSTEM_PROMPT,
                 input=prompt,
                 text_format=AnalysisResult,
+                reasoning={"effort": "low"},
             )
     except (OpenAIError, ValidationError) as error:
         raise AnalysisProviderError(str(error)) from error
