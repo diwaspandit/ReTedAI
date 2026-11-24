@@ -12,10 +12,11 @@ from uuid import UUID
 import pytest
 from fastapi.testclient import TestClient
 
-from app import main
+from app import engineer_directory, main
 from shared.auth import CurrentUser
 from app.db import CaseRepository
-from app.models import Case
+from app.engineer_directory import EngineerDirectoryUnavailable
+from app.models import Case, Engineer
 from app.schemas import CreateCaseRequest
 from fakes import TEST_ENGINEERS
 
@@ -277,3 +278,60 @@ def test_old_assignment_route_no_longer_exists(client, connection) -> None:
 
     assert response.status_code == 404
     connection.execute.assert_not_called()
+
+
+# --- Engineers come from the Keycloak group ---
+
+
+def directory_down() -> list:
+    raise EngineerDirectoryUnavailable("Keycloak is unreachable")
+
+
+def test_engineer_list_returns_503_when_keycloak_is_unavailable(client, monkeypatch) -> None:
+    monkeypatch.setattr(engineer_directory, "list_engineers", directory_down)
+
+    response = client.get("/engineers")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "The engineer directory is unavailable"}
+
+
+def test_assignment_returns_503_without_touching_the_database_when_keycloak_is_unavailable(
+    client, connection, monkeypatch
+) -> None:
+    monkeypatch.setattr(engineer_directory, "list_engineers", directory_down)
+
+    response = assign(client, MAYA.id)
+
+    assert response.status_code == 503
+    connection.execute.assert_not_called()
+
+
+def test_group_member_from_keycloak_can_be_assigned(client, connection, monkeypatch) -> None:
+    student = Engineer(id="diwas_pandit", name="Diwas Pandit", role="Engineer")
+    monkeypatch.setattr(engineer_directory, "list_engineers", lambda: [student])
+    connection.execute.return_value.fetchone.return_value = {
+        "assigned_to": student.id,
+        "assigned_at": datetime(2026, 11, 23, 12, 0, tzinfo=timezone.utc),
+    }
+
+    response = assign(client, student.id)
+
+    assert response.status_code == 200
+    assert connection.execute.call_args_list[0].args[1] == (student.id, UUID(CASE_ID))
+    assert connection.execute.call_args_list[1].args[1][2] == "case.assigned: Diwas Pandit"
+
+
+def test_engineer_who_left_the_group_keeps_their_assignment(repository, monkeypatch) -> None:
+    monkeypatch.setattr(engineer_directory, "list_engineers", lambda: [])
+
+    engineer = repository._assigned_engineer("someone-who-left")
+
+    assert (engineer.id, engineer.name) == ("someone-who-left", "someone-who-left")
+
+
+def test_assignee_is_still_shown_when_keycloak_is_unavailable(repository, monkeypatch) -> None:
+    monkeypatch.setattr(engineer_directory, "list_engineers", directory_down)
+
+    assert repository._assigned_engineer(MAYA.id).id == MAYA.id
+    assert repository._assigned_engineer(None) is None
