@@ -44,8 +44,8 @@ high priority to an isolated PostgreSQL database; the same case was readable aft
 restarting the backend. The temporary test services were shut down afterward.
 The full Kong stack and an existing-volume migration were not exercised.
 
-From `web/`, run `node --test tests/create-case-connection.test.mjs` with Node 22.18+
-for mocked connection checks, and `npm run build` for the frontend build.
+From `web/`, run `npm test -- tests/create-case-connection.test.ts` for mocked
+connection checks, and `npm run build` for the frontend build.
 With Docker running, `docker compose run --rm case python -m pytest -q` exercises
 Smith’s API and database tests. For a manual end-to-end check, submit the form,
 verify all three fields on the returned case, restart the case service, and retrieve

@@ -3,42 +3,53 @@ _transform: true
 
 services:
   - name: auth-api
-    url: http://auth:8005/auth
+    url: "${AUTH_SERVICE_URL}/auth"
     routes:
       - name: auth-api-route
         paths: ["/api/auth"]
         strip_path: true
 
   - name: case-api
-    url: http://case:8001/cases
+    url: "${CASE_SERVICE_URL}/cases"
     routes:
       - name: case-api-route
         paths: ["/api/cases"]
         strip_path: true
 
   - name: ai-api
-    url: http://ai:8002
+    url: "${AI_SERVICE_URL}"
     routes:
       - name: ai-api-route
         paths: ["/api/ai"]
         strip_path: true
 
   - name: knowledge-api
-    url: http://knowledge:8003
+    url: "${KNOWLEDGE_SERVICE_URL}"
     routes:
       - name: knowledge-api-route
         paths: ["/api/knowledge"]
         strip_path: true
 
-  - name: automation-api
-    url: http://automation:8004
+  - name: keycloak
+    url: "${KEYCLOAK_SERVICE_URL}"
     routes:
-      - name: automation-api-route
-        paths: ["/api/automation"]
-        strip_path: true
+      - name: keycloak-public-route
+        paths: ["/realms", "/resources"]
+        strip_path: false
+        preserve_host: true
+        plugins:
+          - name: post-function
+            config:
+              access:
+                - |
+                  local host = "${KEYCLOAK_PUBLIC_HOST}"
+                  if host ~= "" then
+                    ngx.var.upstream_host = host
+                    ngx.var.upstream_x_forwarded_host = host
+                  end
 
   - name: web-app
-    url: http://web:3000
+    url: "${WEB_SERVICE_URL}"
     routes:
       - name: web-app-route
         paths: ["/"]

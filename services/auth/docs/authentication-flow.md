@@ -69,7 +69,7 @@ Keycloak login and token exchange will not be routed through Kong. Application
 API requests will normally use Kong:
 
 ```text
-Browser -> Kong -> auth, case, AI, knowledge, or automation route
+Browser -> Kong -> auth, case, AI, or knowledge route
 ```
 
 Kong will preserve the caller's `Authorization` header. It will not add
@@ -153,13 +153,18 @@ claims only after signature and claim validation succeeds.
 ## Authorization after verification
 
 After a service verifies the token, it will apply its endpoint authorization
-rule. The implemented role checks include:
+rule. The confirmed SCRUM-93 permissions are:
 
-| Role | Implemented responsibility |
-| --- | --- |
-| `analyst` | Permitted analyst operations |
-| `approver` | Case approval |
-| `admin` | Administrator-only operations and case approval |
+| Permission | `analyst` | `approver` | `admin` |
+| --- | --- | --- | --- |
+| View any case | Yes | Yes | Yes |
+| Edit any case | Yes | Yes | Yes |
+| Assign or reassign any case | Yes | Yes | Yes |
+| Approve cases | No | Yes | Yes |
+| Create knowledge documents | No | No | Yes |
+
+Case view, edit, and assignment permissions are not restricted by the case's
+assignee or creator.
 
 The auth schema will not be described as the current source of these endpoint
 role decisions. If a future SCRUM requires application-specific permissions

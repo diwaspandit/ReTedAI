@@ -5,7 +5,7 @@ import "./theme.css";
 
 export const metadata = {
   title: "reTedAI",
-  description: "AI-assisted case diagnosis and automation",
+  description: "AI-assisted case diagnosis",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

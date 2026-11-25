@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
-from app.models import Case
+from app.models import Action, Case
 
 CASE_ID = "00000000-0000-0000-0000-000000000042"
 
@@ -25,6 +25,7 @@ def make_case(**overrides) -> Case:
         "description": "Remote staff lose VPN on home Wi-Fi since Monday's update.",
         "priority": "high",
         "status": "open",
+        "actions": [Action(action="case.created", actor="analyst-user")],
         "created_at": now,
         "updated_at": now,
     }
@@ -38,8 +39,19 @@ class FakeRepository:
     def __init__(self, item: Case | None, row_exists: bool = True) -> None:
         self.item = item
         self.connection = MagicMock()
+        # The handler reads the stored case first (SCRUM-78), because whether a resolve
+        # is allowed depends on the resolution already on the row, so the fake row has
+        # to carry the columns that read selects.
         self.connection.execute.return_value.fetchone.return_value = (
-            {"id": UUID(CASE_ID)} if row_exists else None
+            {
+                "id": UUID(CASE_ID),
+                "title": "VPN disconnects every 10 minutes",
+                "description": "Remote staff lose VPN on home Wi-Fi since Monday's update.",
+                "status": "open",
+                "resolution": None,
+            }
+            if row_exists
+            else None
         )
         pool = MagicMock()
         pool.connection.return_value.__enter__.return_value = self.connection
@@ -60,8 +72,36 @@ def repo(monkeypatch) -> FakeRepository:
 
 
 @pytest.fixture
-def client() -> TestClient:
-    return TestClient(main.app)
+def client(auth_headers) -> TestClient:
+    return TestClient(main.app, headers=auth_headers)
+
+
+@pytest.mark.parametrize("role", ["approver", "admin"])
+def test_approver_and_admin_can_view_case_created_by_another_user(
+    client, repo, signed_token_headers, role: str
+) -> None:
+    response = client.get(f"/cases/{CASE_ID}", headers=signed_token_headers(role))
+
+    assert response.status_code == 200
+    assert response.json()["actions"][0]["action"] == "case.created"
+    assert response.json()["actions"][0]["actor"] == "analyst-user"
+
+
+@pytest.mark.parametrize("role", ["approver", "admin"])
+def test_approver_and_admin_can_edit_case_created_by_another_user(
+    client, repo, signed_token_headers, role: str
+) -> None:
+    response = client.patch(
+        f"/cases/{CASE_ID}",
+        json={"title": f"Edited by {role}"},
+        headers=signed_token_headers(role),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["actions"][0]["actor"] == "analyst-user"
+    update_sql, parameters = repo.connection.execute.call_args_list[1].args
+    assert "SET title = %s, updated_at = NOW()" in update_sql
+    assert parameters == (f"Edited by {role}", UUID(CASE_ID))
 
 
 # --- Successful partial updates ---
@@ -80,7 +120,7 @@ def test_each_field_can_be_updated_on_its_own(client, repo, payload, column) -> 
     response = client.patch(f"/cases/{CASE_ID}", json=payload)
 
     assert response.status_code == 200
-    update_sql, parameters = repo.connection.execute.call_args_list[0].args
+    update_sql, parameters = repo.connection.execute.call_args_list[1].args
     assert f"SET {column} = %s, updated_at = NOW()" in update_sql
     assert list(parameters[:-1]) == list(payload.values())
     assert parameters[-1] == UUID(CASE_ID)
@@ -89,17 +129,17 @@ def test_each_field_can_be_updated_on_its_own(client, repo, payload, column) -> 
 def test_only_the_submitted_fields_are_written(client, repo) -> None:
     client.patch(f"/cases/{CASE_ID}", json={"title": "Only the title changes"})
 
-    update_sql, _ = repo.connection.execute.call_args_list[0].args
+    update_sql, _ = repo.connection.execute.call_args_list[1].args
     assert "description =" not in update_sql
     assert "priority =" not in update_sql
     assert "status =" not in update_sql
 
 
 def test_update_is_recorded_in_the_case_history(client, repo) -> None:
-    client.patch(f"/cases/{CASE_ID}", json={"priority": "low", "title": "Renamed case"}, headers={"x-user-id": "engineer-7"})
+    client.patch(f"/cases/{CASE_ID}", json={"priority": "low", "title": "Renamed case"})
 
-    audit_call = repo.connection.execute.call_args_list[1]
-    assert audit_call.args[1][1:] == (UUID(CASE_ID), "case.updated: priority, title", "engineer-7")
+    audit_call = repo.connection.execute.call_args_list[2]
+    assert audit_call.args[1][1:] == (UUID(CASE_ID), "case.updated: priority, title", "analyst-user")
 
 
 def test_response_returns_the_case_after_the_update(client, repo) -> None:

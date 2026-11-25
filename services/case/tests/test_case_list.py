@@ -12,19 +12,15 @@ The repository is replaced with an in-memory fake so these tests never need Post
 """
 
 from datetime import datetime, timedelta, timezone
-from typing import Callable
 from unittest.mock import MagicMock
 from uuid import UUID
 
-import jwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
 from app import main
-from app.auth import TokenVerifier, get_verifier
-from app.db import AVAILABLE_ENGINEERS
-from app.models import Case
+from app.models import Action, Case
+from fakes import TEST_ENGINEERS
 
 
 def make_case(
@@ -36,7 +32,7 @@ def make_case(
     assigned_to: str | None = None,
 ) -> Case:
     created = datetime(2026, 9, 28, 12, 0, tzinfo=timezone.utc) - timedelta(minutes=minutes_old)
-    engineer = next((item for item in AVAILABLE_ENGINEERS if item.id == assigned_to), None)
+    engineer = next((item for item in TEST_ENGINEERS if item.id == assigned_to), None)
     return Case(
         id=case_id,
         title=title,
@@ -45,6 +41,7 @@ def make_case(
         status=status,
         assigned_to=assigned_to,
         assigned_engineer=engineer,
+        actions=[Action(action="case.created", actor="analyst-user")],
         created_at=created,
         updated_at=created,
     )
@@ -67,7 +64,7 @@ class FakeRepository:
         return self.cases.get(case_id)
 
     def engineers(self):
-        return AVAILABLE_ENGINEERS.copy()
+        return list(TEST_ENGINEERS)
 
     def approve(self, case_id: str, payload, user) -> Case | None:
         item = self.cases.get(case_id)
@@ -95,36 +92,8 @@ def seeded_repo(monkeypatch) -> FakeRepository:
 
 
 @pytest.fixture
-def client(seeded_repo) -> TestClient:
-    return TestClient(main.app)
-
-
-@pytest.fixture
-def signed_token_headers(monkeypatch) -> Callable[[str], dict[str, str]]:
-    signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    issuer = "https://issuer.test/realms/retedai"
-    audience = "retedai-web"
-    verifier = TokenVerifier(
-        issuer=issuer,
-        audience=audience,
-        get_signing_key=lambda _token: signing_key.public_key(),
-    )
-    monkeypatch.setitem(main.app.dependency_overrides, get_verifier, lambda: verifier)
-
-    def headers_for_role(role: str) -> dict[str, str]:
-        claims = {
-            "iss": issuer,
-            "aud": audience,
-            "sub": f"{role}-user",
-            "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
-            "typ": "Bearer",
-            "azp": audience,
-            "realm_access": {"roles": [role]},
-        }
-        token = jwt.encode(claims, signing_key, algorithm="RS256")
-        return {"Authorization": f"Bearer {token}"}
-
-    return headers_for_role
+def client(seeded_repo, auth_headers) -> TestClient:
+    return TestClient(main.app, headers=auth_headers)
 
 
 def ids(response) -> list[str]:
@@ -152,6 +121,15 @@ def test_list_items_expose_id_title_priority_status_and_assignee(client) -> None
     assert by_id[OPEN_LOW]["assigned_engineer"] is None
 
 
+def test_admin_can_list_case_created_by_another_user(seeded_repo, signed_token_headers) -> None:
+    response = TestClient(main.app).get("/cases", headers=signed_token_headers("admin"))
+
+    assert response.status_code == 200
+    case = next(item for item in response.json() if item["id"] == OPEN_HIGH)
+    assert case["actions"][0]["action"] == "case.created"
+    assert case["actions"][0]["actor"] == "analyst-user"
+
+
 def test_get_case_returns_details_for_a_selected_case(client) -> None:
     response = client.get(f"/cases/{OPEN_HIGH}")
 
@@ -169,10 +147,10 @@ def test_get_unknown_case_returns_404(client) -> None:
     assert response.json() == {"detail": "Case not found"}
 
 
-def test_empty_list_returns_an_empty_array(monkeypatch) -> None:
+def test_empty_list_returns_an_empty_array(monkeypatch, auth_headers) -> None:
     monkeypatch.setattr(main, "repository", FakeRepository([]))
 
-    response = TestClient(main.app).get("/cases")
+    response = TestClient(main.app, headers=auth_headers).get("/cases")
 
     assert response.status_code == 200
     assert response.json() == []
@@ -238,8 +216,8 @@ def test_analyst_cannot_approve_a_case(client, seeded_repo, signed_token_headers
     assert seeded_repo.cases[OPEN_HIGH].status == "open"
 
 
-def test_anonymous_user_cannot_approve_a_case(client, seeded_repo) -> None:
-    response = client.post(
+def test_anonymous_user_cannot_approve_a_case(seeded_repo) -> None:
+    response = TestClient(main.app).post(
         f"/cases/{OPEN_HIGH}/approve",
         json={"note": "Validated"},
     )
@@ -293,11 +271,19 @@ def test_list_reflects_a_status_change_after_approval(client, seeded_repo, signe
     assert ids(after_approved) == [OPEN_HIGH]
 
 
-def test_patch_updates_case_and_list_shows_new_priority(monkeypatch, seeded_repo) -> None:
+def test_patch_updates_case_and_list_shows_new_priority(monkeypatch, seeded_repo, auth_headers) -> None:
     connection = MagicMock()
     pool = MagicMock()
     pool.connection.return_value.__enter__.return_value = connection
-    connection.execute.return_value.fetchone.return_value = {"id": UUID(OPEN_LOW)}
+    # The handler reads the stored case before writing (SCRUM-78), so the fake row
+    # carries the columns that read selects.
+    connection.execute.return_value.fetchone.return_value = {
+        "id": UUID(OPEN_LOW),
+        "title": "Seeded case",
+        "description": "A seeded case description with enough detail.",
+        "status": "open",
+        "resolution": None,
+    }
     monkeypatch.setattr(seeded_repo, "_get_pool", lambda: pool, raising=False)
 
     def updated_get(case_id: str) -> Case | None:
@@ -309,12 +295,11 @@ def test_patch_updates_case_and_list_shows_new_priority(monkeypatch, seeded_repo
         return changed
 
     monkeypatch.setattr(seeded_repo, "get", updated_get)
-    client = TestClient(main.app)
+    client = TestClient(main.app, headers=auth_headers)
 
     patched = client.patch(
         f"/cases/{OPEN_LOW}",
         json={"priority": "high"},
-        headers={"x-user-id": "analyst"},
     )
 
     assert patched.status_code == 200

@@ -4,15 +4,22 @@ from uuid import UUID, uuid4
 from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .db import AVAILABLE_ENGINEERS, repository
-from .auth import CurrentUser, get_current_user, require_roles
+from shared.auth import CurrentUser, get_current_user, require_roles
+
+from . import sync
+from .db import repository
+from .engineer_directory import EngineerDirectoryUnavailable
 from .events import emit_case_created
 from .models import Case, Engineer
 from .schemas import (
     ApproveCaseRequest, AssignCaseRequest, AssignCaseResponse,
 )
 
-app = FastAPI(title="reTedAI Case Service", version="0.3.0")
+app = FastAPI(title="reTedAI Case Service", version="0.4.0")
+
+# The status that requires a confirmed resolution and publishes to the knowledge base.
+RESOLVED = "resolved"
+CASE_STATUSES = ("open", "approved", RESOLVED)
 
 
 class CreateCasePayload(BaseModel):
@@ -33,7 +40,13 @@ class UpdateCasePayload(BaseModel):
     title: str | None = Field(default=None, min_length=3, max_length=160)
     description: str | None = Field(default=None, min_length=10, max_length=5000)
     priority: Literal["low", "medium", "high", "critical"] | None = None
-    status: str | None = Field(default=None, min_length=1, max_length=32)
+    # A closed set on purpose: an unrecognised status used to be accepted, which would
+    # now also mean silently skipping the resolution rule and the knowledge sync.
+    status: Literal["open", "approved", "resolved"] | None = None
+    # The engineer's confirmed final resolution. str_strip_whitespace plus min_length=1
+    # rejects a blank one here; a resolve that sends no resolution at all is caught in
+    # the handler, which can see what is already stored.
+    resolution: str | None = Field(default=None, min_length=1, max_length=10000)
 
     @model_validator(mode="after")
     def validate_changes(self) -> "UpdateCasePayload":
@@ -53,6 +66,16 @@ def parse_case_id(case_id: str) -> UUID:
         return UUID(case_id)
     except ValueError as error:
         raise HTTPException(status_code=404, detail="Case not found") from error
+
+
+def available_engineers() -> list[Engineer]:
+    """The engineers a case can be assigned to; 503 when Keycloak cannot say who they are."""
+    try:
+        return repository.engineers()
+    except EngineerDirectoryUnavailable as error:
+        raise HTTPException(
+            status_code=503, detail="The engineer directory is unavailable"
+        ) from error
 
 
 @app.get("/", dependencies=[Depends(get_current_user)])
@@ -135,7 +158,9 @@ def assign_case(
 ) -> AssignCaseResponse:
     """Persist the current assignee and append an assignment audit action."""
     parsed_case_id = parse_case_id(case_id)
-    engineer = next((item for item in AVAILABLE_ENGINEERS if item.id == payload.assignee_id), None)
+    engineer = next(
+        (item for item in available_engineers() if item.id == payload.assignee_id), None
+    )
     if engineer is None:
         raise HTTPException(status_code=422, detail="Assignee is not an available engineer")
 
@@ -197,7 +222,13 @@ def update_case(
     payload: UpdateCasePayload,
     user: CurrentUser = Depends(get_current_user),
 ) -> Case:
-    """Validate and persist changes to an existing support case."""
+    """Validate and persist changes to an existing support case.
+
+    Resolving a case requires a confirmed resolution, which cannot be checked on the
+    payload alone: a request may send `status: "resolved"` while the resolution was
+    saved earlier. So the stored row is read first, under a lock, and the case, its
+    audit action and its knowledge sync are written in that same transaction.
+    """
     parsed_case_id = parse_case_id(case_id)
     changes = payload.model_dump(exclude_unset=True)
     assignments = ", ".join(f"{column} = %s" for column in changes)
@@ -205,17 +236,42 @@ def update_case(
 
     with repository._get_pool().connection() as connection:
         with connection.transaction():
-            updated = connection.execute(
+            # FOR UPDATE: two requests resolving the same case in parallel would
+            # otherwise both see the old status and both queue a sync.
+            current = connection.execute(
+                """
+                SELECT title, description, status, resolution
+                FROM case_svc.cases
+                WHERE id = %s
+                FOR UPDATE
+                """,
+                (parsed_case_id,),
+            ).fetchone()
+            if current is None:
+                raise HTTPException(status_code=404, detail="Case not found")
+
+            was_resolved = current["status"] == RESOLVED
+            new_status = changes.get("status", current["status"])
+            new_title = changes.get("title", current["title"])
+            new_description = changes.get("description", current["description"])
+            # An omitted resolution keeps the stored one; that is what lets a case be
+            # resolved in one request and its wording corrected in the next.
+            new_resolution = (changes.get("resolution", current["resolution"]) or "").strip()
+
+            if new_status == RESOLVED and not new_resolution:
+                raise HTTPException(
+                    status_code=422,
+                    detail="A confirmed resolution is required to resolve a case",
+                )
+
+            connection.execute(
                 f"""
                 UPDATE case_svc.cases
                 SET {assignments}, updated_at = NOW()
                 WHERE id = %s
-                RETURNING id
                 """,
                 parameters,
-            ).fetchone()
-            if updated is None:
-                raise HTTPException(status_code=404, detail="Case not found")
+            )
 
             changed_fields = ", ".join(sorted(changes))
             connection.execute(
@@ -231,6 +287,28 @@ def update_case(
                 ),
             )
 
+            # What the knowledge base now owes this case. Queued here so a resolved case
+            # can never exist without its sync recorded; the HTTP call is made below,
+            # after this transaction commits.
+            queued = None
+            if new_status == RESOLVED:
+                digest = sync.content_hash(new_title, new_resolution)
+                if not was_resolved or digest != sync.content_hash(
+                    current["title"], (current["resolution"] or "").strip()
+                ):
+                    sync.enqueue(connection, parsed_case_id, sync.PUBLISH, digest)
+                    queued = sync.PUBLISH
+            elif was_resolved:
+                # Reopened: the published solution is no longer confirmed.
+                sync.enqueue(connection, parsed_case_id, sync.WITHDRAW, None)
+                queued = sync.WITHDRAW
+
+    if queued is not None:
+        # Best effort, and deliberately after the commit: a knowledge base that is down
+        # leaves the row pending for `python -m app.sync_pending`, and the case stays
+        # resolved either way.
+        sync.process_pending(case_id=parsed_case_id)
+
     item = repository.get(case_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Case not found")
@@ -239,7 +317,7 @@ def update_case(
 
 @app.get("/engineers", response_model=list[Engineer], dependencies=[Depends(get_current_user)])
 def list_engineers() -> list[Engineer]:
-    return repository.engineers()
+    return available_engineers()
 
 
 @app.post("/cases/{case_id}/approve", response_model=Case)

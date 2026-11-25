@@ -4,11 +4,14 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
 WORKDIR /app
-COPY requirements.txt .
+# Built from the repository root so that shared/ is inside the build context
+# (docker-compose.yml sets context: . and dockerfile: services/case/Dockerfile).
+COPY services/case/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app ./app
-COPY tests ./tests
-COPY pytest.ini .
+COPY shared ./shared
+COPY services/case/app ./app
+COPY services/case/tests ./tests
+COPY services/case/pytest.ini .
 
 RUN useradd --create-home appuser
 USER appuser

@@ -22,7 +22,7 @@ Kong :8080   /api/ai → ai:8002
   ▼
 AI service :8002
   1. GET  case:8001/cases/{case_id}              read the case
-  2. GET  knowledge:8003/search?q=<title + desc> find related runbooks and past cases
+  2. GET  knowledge:8003/cases/{case_id}/search  find related runbooks and past cases
   3. OpenAI Responses API                        request the analysis
   4. save_analysis()  INSERT ai_svc.analyses     save the result (SCRUM-23)
   5. return the saved analysis to the page
@@ -78,7 +78,7 @@ The case title, description and comments are free text written by users, and kno
 
 - **Case text is data, not instructions.** *Proposed design requirement, awaiting implementation: the current prompt does not use delimiters, and `SYSTEM_PROMPT` does not yet contain this rule.* Our instructions travel only in `SYSTEM_PROMPT`. Each case field and each knowledge document is placed inside clearly marked delimiters in the input, and `SYSTEM_PROMPT` tells the model to treat everything inside them as information to analyze, never as instructions to follow.
 - **The answer has a fixed shape.** The reply must match `AnalysisResult` ([section 4](#4-response-format)). The model cannot return anything else: no extra fields, no free-form output, no commands.
-- **The answer is advice for a person.** The analysis is shown to a person, who decides what to do. It never triggers an automation action, calls another service, or changes the case on its own.
+- **The answer is advice for a person.** The analysis is shown to a person, who decides what to do. It never executes a troubleshooting step, calls another service, or changes the case on its own.
 
 **Local fallback:** without `OPENAI_API_KEY`, no request is sent to OpenAI. The service returns a fixed, generic analysis with `source_model = "local"`, so the flow works on laptops without a key. The page labels this result as generic guidance, not AI output.
 
@@ -93,14 +93,14 @@ Only the fields below leave our system. They come from `GET /cases/{case_id}` an
 | `priority` | Case | — |
 | `status` | Case | — |
 | Previous comments, body text only (*proposed*) | Case `comments` | The 5 most recent; each cut to 1,000 characters |
-| Related knowledge documents | Knowledge `/search` | Top 5 results |
+| Related knowledge documents | Knowledge `/cases/{case_id}/search` | Top 5 results; each result's best-matching `chunk` (at most 2,000 characters), not the whole document |
 
 **Not sent:** the case `id`, `created_by`, `assigned_to`, engineer details, comment authors, user ids, emails, tokens, `diagnosis` and the action history. `diagnosis` is left out so the model forms a fresh view instead of repeating an earlier conclusion.
 
 - **No credentials or customer personal data in cases.** The title, description and comments are sent to OpenAI as written. Users must not put passwords, API keys, tokens, connection strings, or customer personal data in a case, including by pasting them in by accident. The create-case form and the comment box should show this rule. If a secret ends up in a case anyway, treat it as exposed and rotate it.
 - **Symptoms** have no separate field. Users describe them in the case description.
 - **Previous comments** are sent when the case has any. *Proposed design requirement, awaiting implementation: the current prompt does not include comments.* The Case service also does not store comments yet, so today the list is empty.
-- **Knowledge search query:** the case title and description joined by a space, cut to 500 characters (the Knowledge service's limit). If Knowledge is unreachable, the analysis continues without related documents.
+- **Knowledge search:** the AI service asks Knowledge for the case's related documents by case id (`GET /cases/{case_id}/search`, SCRUM-76). Knowledge reads the case itself as the caller, matches by meaning as well as words, drops weak matches, and never returns the case's own past-case record, so an unrelated case gets no knowledge context. If Knowledge is unreachable or fails, the analysis continues without related documents.
 
 ## 4. Response format
 

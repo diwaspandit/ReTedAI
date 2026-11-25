@@ -8,7 +8,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from app.auth import TokenVerifier, get_verifier
+from shared.auth import TokenVerifier, get_verifier
 from app.db import repository
 from app.main import app
 
@@ -111,3 +111,70 @@ def test_search_matching_ranking_no_match_empty_and_special_queries(
         headers=auth_headers,
     )
     assert special.status_code == 200
+
+
+def test_get_document_returns_full_content_and_hides_role_restricted_documents(
+    test_database, auth_headers, created_ids
+) -> None:
+    document = repository.add(
+        f"detail-{uuid4().hex[:10]}",
+        "Complete document content for the selected knowledge result.",
+        "runbook",
+    )
+    created_ids.append(document.id)
+    client = TestClient(app)
+
+    visible = client.get(f"/documents/{document.id}", headers=auth_headers)
+    assert visible.status_code == 200
+    assert visible.json() == {
+        "id": document.id,
+        "type": "runbook",
+        "title": document.title,
+        "content": document.content,
+        "source_ref": None,
+    }
+
+    with repository._get_pool().connection() as connection:
+        connection.execute(
+            "UPDATE knowledge_svc.documents SET allowed_roles = ARRAY['admin']::text[] WHERE id = %s",
+            (document.id,),
+        )
+
+    hidden = client.get(f"/documents/{document.id}", headers=auth_headers)
+    assert hidden.status_code == 404
+
+
+def test_search_offset_returns_second_and_last_page(test_database, auth_headers, created_ids) -> None:
+    marker = f"paging-{uuid4().hex[:10]}"
+    documents = [
+        repository.add(
+            f"{marker} document {index}",
+            f"Instructions for {marker} document {index}.",
+            "doc",
+        )
+        for index in range(12)
+    ]
+    created_ids.extend(document.id for document in documents)
+    client = TestClient(app)
+
+    first_page = client.get(
+        "/search",
+        params={"q": marker, "offset": 0},
+        headers=auth_headers,
+    )
+    second_page = client.get(
+        "/search",
+        params={"q": marker, "offset": 10},
+        headers=auth_headers,
+    )
+
+    assert first_page.status_code == 200
+    assert second_page.status_code == 200
+    first_ids = {item["id"] for item in first_page.json()}
+    second_ids = {item["id"] for item in second_page.json()}
+    assert len(first_ids) == 10
+    assert first_page.headers["x-has-more"] == "true"
+    assert len(second_ids) == 2
+    assert second_page.headers["x-has-more"] == "false"
+    assert first_ids.isdisjoint(second_ids)
+    assert first_ids | second_ids == {document.id for document in documents}

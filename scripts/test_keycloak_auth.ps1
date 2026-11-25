@@ -1,3 +1,9 @@
+param(
+    [ValidateSet("analyst", "approver", "admin")]
+    [string]$Role = "analyst",
+    [System.Management.Automation.PSCredential]$Credential
+)
+
 $previousErrorActionPreference = $ErrorActionPreference
 $ErrorActionPreference = "Stop"
 
@@ -5,6 +11,7 @@ $securePassword = $null
 $bstr = [IntPtr]::Zero
 
 try {
+    $Role = $Role.ToLowerInvariant()
     $keycloakBaseUrl = if ($env:KEYCLOAK_BASE_URL) {
         $env:KEYCLOAK_BASE_URL.TrimEnd("/")
     }
@@ -18,8 +25,17 @@ try {
         "http://localhost:8080"
     }
 
-    $username = Read-Host "Local analyst username"
-    $securePassword = Read-Host "Local analyst password" -AsSecureString
+    if ($null -ne $Credential) {
+        $username = $Credential.UserName
+        $securePassword = $Credential.Password.Copy()
+    }
+    else {
+        $username = Read-Host "$Role username"
+        $securePassword = Read-Host "$Role password" -AsSecureString
+    }
+    if ($username -cne $Role) {
+        throw "Username did not match the selected test account."
+    }
     $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
     $password = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
     [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
@@ -32,6 +48,7 @@ try {
             -Uri "$keycloakBaseUrl/realms/retedai/protocol/openid-connect/token" `
             -ContentType "application/x-www-form-urlencoded" `
             -Body $formBody `
+            -MaximumRedirection 0 -TimeoutSec 30 `
             -ErrorAction Stop
     }
     catch {
@@ -48,19 +65,22 @@ try {
             -Method Get `
             -Uri "$gatewayBaseUrl/api/auth/me" `
             -Headers @{ Authorization = "Bearer $accessToken" } `
+            -MaximumRedirection 0 -TimeoutSec 30 `
             -ErrorAction Stop
     }
     catch {
         throw "Authenticated /auth/me request failed; response details suppressed."
     }
 
-    if ($me.email -cne "analyst@retedai.local" -or
-        $me.name -cne "Test Analyst" -or
-        @($me.roles) -notcontains "analyst") {
-        throw "Authenticated identity did not match the expected analyst account and role."
+    $expectedNames = @{ analyst = "Test Analyst"; approver = "Test Approver"; admin = "Test Admin" }
+    if ([string]::IsNullOrWhiteSpace([string]$me.id) -or
+        $me.email -cne "$Role@retedai.local" -or
+        $me.name -cne $expectedNames[$Role] -or
+        @($me.roles).Count -ne 1 -or @($me.roles)[0] -cne $Role) {
+        throw "Authenticated identity did not match the selected account and role."
     }
 
-    Write-Output "PASS: Keycloak analyst token authenticated through Kong."
+    Write-Output "PASS: Keycloak $Role token authenticated through Kong."
 
     $anonymousSucceeded = $false
     $anonymousStatus = $null
@@ -68,6 +88,7 @@ try {
         $null = Invoke-RestMethod `
             -Method Get `
             -Uri "$gatewayBaseUrl/api/auth/me" `
+            -MaximumRedirection 0 -TimeoutSec 30 `
             -ErrorAction Stop
         $anonymousSucceeded = $true
     }
@@ -103,7 +124,7 @@ finally {
     }
 
     Remove-Variable username, password, formBody, tokenResponse, accessToken, me,
-        anonymousSucceeded, anonymousStatus, response -ErrorAction SilentlyContinue
+        anonymousSucceeded, anonymousStatus, response, expectedNames, Credential -ErrorAction SilentlyContinue
     $ErrorActionPreference = $previousErrorActionPreference
     Remove-Variable previousErrorActionPreference -ErrorAction SilentlyContinue
 }

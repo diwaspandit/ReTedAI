@@ -5,23 +5,10 @@ from openai import AsyncOpenAI, OpenAIError
 from pydantic import ValidationError
 
 from .prompts import SYSTEM_PROMPT
-from .schemas import AnalysisResult, Recommendation
+from .schemas import AnalysisResult
 
-OPENAI_TIMEOUT_SECONDS = 30
-OPENAI_MAX_RETRIES = 1
-
-LOCAL_ANALYSIS = AnalysisResult(
-    causes=[
-        "A recent deployment or configuration change",
-        "Resource exhaustion on an affected service or its database",
-        "A failing upstream dependency",
-    ],
-    recommendations=[
-        Recommendation(step=1, text="Review deployments and configuration changes made shortly before the issue began."),
-        Recommendation(step=2, text="Check CPU, memory, connection and error-rate metrics for the affected services."),
-        Recommendation(step=3, text="Follow the matched runbooks and confirm each finding before approving remediation."),
-    ],
-)
+OPENAI_TIMEOUT_SECONDS = 50
+OPENAI_MAX_RETRIES = 0
 
 
 class AnalysisProviderError(Exception):
@@ -68,7 +55,7 @@ async def call_openai_analysis(prompt: str) -> tuple[AnalysisResult, str]:
     """Return a validated analysis and the name of the model that produced it."""
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
-        return LOCAL_ANALYSIS, "local"
+        raise AnalysisProviderError("OPENAI_API_KEY is not configured")
 
     model = os.getenv("OPENAI_MODEL", "gpt-5-mini")
     try:
@@ -82,6 +69,7 @@ async def call_openai_analysis(prompt: str) -> tuple[AnalysisResult, str]:
                 instructions=SYSTEM_PROMPT,
                 input=prompt,
                 text_format=AnalysisResult,
+                reasoning={"effort": "low"},
             )
     except (OpenAIError, ValidationError) as error:
         raise AnalysisProviderError(str(error)) from error

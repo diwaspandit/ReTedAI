@@ -5,7 +5,8 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .auth import CurrentUser, get_current_user
+from shared.auth import CurrentUser, get_current_user
+
 from .case_client import CaseNotFound, CaseServiceUnavailable, DownstreamAuthError, fetch_case
 from .db import AnalysisStoreUnavailable, get_latest_analysis
 from .llm import AnalysisProviderError
@@ -92,7 +93,7 @@ async def create_case_analysis(
     except AnalysisProviderError as error:
         logger.warning("AI analysis failed for case %s: %s", parsed_case_id, error)
         raise HTTPException(
-            status_code=502, detail="AI analysis is currently unavailable"
+            status_code=502, detail="A new AI analysis could not be generated because the AI service is unavailable."
         ) from error
     except AnalysisStoreUnavailable as error:
         logger.warning("Saving the analysis failed for case %s: %s", parsed_case_id, error)

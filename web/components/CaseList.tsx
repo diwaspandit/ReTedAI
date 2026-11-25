@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { CaseSummary } from "@/components/CaseCard";
 
 type StatusFilter = "all" | "open" | "approved" | "resolved";
@@ -10,6 +10,7 @@ type PriorityFilter = "all" | "low" | "medium" | "high" | "critical";
 
 const priorities: PriorityFilter[] = ["all", "low", "medium", "high", "critical"];
 const statuses: StatusFilter[] = ["all", "open", "approved", "resolved"];
+const CASES_PER_PAGE = 10;
 
 function formatDate(value?: string) {
   if (!value || Number.isNaN(Date.parse(value))) return "Recently created";
@@ -23,6 +24,7 @@ export function CaseList({ cases }: { cases: CaseSummary[] }) {
   const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>("all");
   const [sort, setSort] = useState("newest");
   const [selected, setSelected] = useState<string[]>([]);
+  const [page, setPage] = useState(1);
 
   const visibleCases = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
@@ -35,8 +37,25 @@ export function CaseList({ cases }: { cases: CaseSummary[] }) {
         ? new Date(first.created_at ?? 0).getTime() - new Date(second.created_at ?? 0).getTime()
         : new Date(second.created_at ?? 0).getTime() - new Date(first.created_at ?? 0).getTime());
   }, [cases, priorityFilter, query, queueFilter, sort, statusFilter]);
+  const totalPages = Math.ceil(visibleCases.length / CASES_PER_PAGE);
+  const currentPage = Math.min(page, Math.max(totalPages, 1));
+  const pageCases = visibleCases.slice((currentPage - 1) * CASES_PER_PAGE, currentPage * CASES_PER_PAGE);
 
-  const allVisibleSelected = visibleCases.length > 0 && visibleCases.every((item) => selected.includes(item.id));
+  useEffect(() => {
+    if (page > totalPages) setPage(Math.max(totalPages, 1));
+  }, [page, totalPages]);
+
+  const suggestedTitles = useMemo(() => {
+    const normalizedQuery = query.trim().toLowerCase();
+    if (!normalizedQuery) return [];
+
+    return [...new Set(cases
+      .filter((item) => `${item.title} ${item.description} ${item.id}`.toLowerCase().includes(normalizedQuery))
+      .map((item) => item.title))]
+      .slice(0, 5);
+  }, [cases, query]);
+
+  const allVisibleSelected = pageCases.length > 0 && pageCases.every((item) => selected.includes(item.id));
 
   function toggleCase(id: string) {
     setSelected((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
@@ -44,8 +63,8 @@ export function CaseList({ cases }: { cases: CaseSummary[] }) {
 
   function toggleVisibleCases() {
     setSelected((current) => allVisibleSelected
-      ? current.filter((id) => !visibleCases.some((item) => item.id === id))
-      : [...new Set([...current, ...visibleCases.map((item) => item.id)])]);
+      ? current.filter((id) => !pageCases.some((item) => item.id === id))
+      : [...new Set([...current, ...pageCases.map((item) => item.id)])]);
   }
 
   return (
@@ -54,21 +73,24 @@ export function CaseList({ cases }: { cases: CaseSummary[] }) {
         <div className="searchField">
           <span aria-hidden="true">⌕</span>
           <label htmlFor="case-search">Search cases</label>
-          <input id="case-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search by title, detail, or ID" />
-          {query && <button className="clearSearch" type="button" onClick={() => setQuery("")} aria-label="Clear search">×</button>}
+          <input id="case-search" value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="Search by title, detail, or ID" list="case-suggestions" />
+          <datalist id="case-suggestions">
+            {suggestedTitles.map((title) => <option key={title} value={title} />)}
+          </datalist>
+          {query && <button className="clearSearch" type="button" onClick={() => { setQuery(""); setPage(1); }} aria-label="Clear search">×</button>}
         </div>
-        <label className="sortField">Priority<select value={priorityFilter} onChange={(event) => setPriorityFilter(event.target.value as PriorityFilter)}>{priorities.map((item) => <option key={item} value={item}>{item === "all" ? "All priorities" : item}</option>)}</select></label>
-        <label className="sortField">Sort by<select value={sort} onChange={(event) => setSort(event.target.value)}><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>
+        <label className="sortField">Priority<select value={priorityFilter} onChange={(event) => { setPriorityFilter(event.target.value as PriorityFilter); setPage(1); }}>{priorities.map((item) => <option key={item} value={item}>{item === "all" ? "All priorities" : item}</option>)}</select></label>
+        <label className="sortField">Sort by<select value={sort} onChange={(event) => { setSort(event.target.value); setPage(1); }}><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>
       </div>
 
       <div className="caseScopes" role="tablist" aria-label="Filter cases by queue">
         <button className="scopeTab unavailableScope" type="button" role="tab" aria-selected="false" aria-disabled="true" title="Sign-in is not connected to the web interface yet" disabled>
           My cases
         </button>
-        <button className={queueFilter === "team" ? "scopeTab active" : "scopeTab"} type="button" role="tab" aria-selected={queueFilter === "team"} onClick={() => setQueueFilter("team")}>
+        <button className={queueFilter === "team" ? "scopeTab active" : "scopeTab"} type="button" role="tab" aria-selected={queueFilter === "team"} onClick={() => { setQueueFilter("team"); setPage(1); }}>
           Team queue <span>{cases.length}</span>
         </button>
-        <button className={queueFilter === "unassigned" ? "scopeTab active" : "scopeTab"} type="button" role="tab" aria-selected={queueFilter === "unassigned"} onClick={() => setQueueFilter("unassigned")}>
+        <button className={queueFilter === "unassigned" ? "scopeTab active" : "scopeTab"} type="button" role="tab" aria-selected={queueFilter === "unassigned"} onClick={() => { setQueueFilter("unassigned"); setPage(1); }}>
           Unassigned <span>{cases.filter((item) => !item.assigned_engineer).length}</span>
         </button>
       </div>
@@ -76,7 +98,7 @@ export function CaseList({ cases }: { cases: CaseSummary[] }) {
       <div className="caseFilters" role="tablist" aria-label="Filter cases by status">
         {statuses.map((item) => {
           const count = item === "all" ? cases.length : cases.filter((caseItem) => caseItem.status === item).length;
-          return <button className={statusFilter === item ? "filterTab active" : "filterTab"} key={item} type="button" role="tab" aria-selected={statusFilter === item} onClick={() => setStatusFilter(item)}>{item === "all" ? "All" : item}<span>{count}</span></button>;
+          return <button className={statusFilter === item ? "filterTab active" : "filterTab"} key={item} type="button" role="tab" aria-selected={statusFilter === item} onClick={() => { setStatusFilter(item); setPage(1); }}>{item === "all" ? "All" : item}<span>{count}</span></button>;
         })}
       </div>
 
@@ -87,7 +109,7 @@ export function CaseList({ cases }: { cases: CaseSummary[] }) {
           <div className="caseTableHeader" aria-hidden="true">
             <span /><span>ID</span><span>Case</span><span>Assigned to</span><span>Priority</span><span>Status</span><span>Created</span><span />
           </div>
-          <div className="caseList">{visibleCases.map((item) => <article className={selected.includes(item.id) ? "caseRow selected" : "caseRow"} key={item.id}>
+          <div className="caseList">{pageCases.map((item) => <article className={selected.includes(item.id) ? "caseRow selected" : "caseRow"} key={item.id}>
             <input className="caseCheckbox" type="checkbox" checked={selected.includes(item.id)} onChange={() => toggleCase(item.id)} aria-label={`Select ${item.title}`} />
             <span className="caseId">{item.id.slice(0, 8)}</span>
             <div className="caseRowMain"><h2><Link href={`/cases/${encodeURIComponent(item.id)}`}>{item.title}</Link></h2><p>{item.description}</p></div>
@@ -98,7 +120,14 @@ export function CaseList({ cases }: { cases: CaseSummary[] }) {
             <Link className="caseOpen" href={`/cases/${encodeURIComponent(item.id)}`} aria-label={`Open ${item.title}`}>Open <span aria-hidden="true">→</span></Link>
           </article>)}</div>
         </div>
-      ) : <div className="empty filteredEmpty"><h2>No matching cases</h2><p>Try a different search or queue filter.</p><button type="button" onClick={() => { setQuery(""); setStatusFilter("all"); setQueueFilter("team"); setPriorityFilter("all"); }}>Reset filters</button></div>}
+      ) : <div className="empty filteredEmpty"><h2>No matching cases</h2><p>Try a different search or queue filter.</p><button type="button" onClick={() => { setQuery(""); setStatusFilter("all"); setQueueFilter("team"); setPriorityFilter("all"); setPage(1); }}>Reset filters</button></div>}
+      {totalPages > 1 && (
+        <nav className="casePagination" aria-label="Case list pagination">
+          <button type="button" onClick={() => setPage(currentPage - 1)} disabled={currentPage === 1}>Previous</button>
+          <span aria-live="polite">Page {currentPage} of {totalPages}</span>
+          <button type="button" onClick={() => setPage(currentPage + 1)} disabled={currentPage === totalPages}>Next</button>
+        </nav>
+      )}
     </section>
   );
 }

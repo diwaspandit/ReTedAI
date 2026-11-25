@@ -5,13 +5,18 @@ x-service-defaults: &service-defaults
 
 services:
   kong:
-    image: kong:3.9
+    build: ./gateway
     environment:
+      AUTH_SERVICE_URL: "${AUTH_SERVICE_URL:-http://auth:8005}"
+      CASE_SERVICE_URL: "${CASE_SERVICE_URL:-http://case:8001}"
+      AI_SERVICE_URL: "${AI_SERVICE_URL:-http://ai:8002}"
+      KNOWLEDGE_SERVICE_URL: "${KNOWLEDGE_SERVICE_URL:-http://knowledge:8003}"
+      WEB_SERVICE_URL: "${WEB_SERVICE_URL:-http://web:3000}"
       KONG_DATABASE: "off"
-      KONG_DECLARATIVE_CONFIG: /kong/declarative/kong.yml
       KONG_ADMIN_LISTEN: 0.0.0.0:8001
-      KONG_DNS_RESOLVER: 127.0.0.11
+      KONG_DNS_RESOLVER: "${KONG_DNS_RESOLVER:-127.0.0.11}"
       KONG_DNS_ORDER: A,CNAME,LAST
+      KONG_STATUS_LISTEN: "${KONG_STATUS_LISTEN:-0.0.0.0:8100}"
       KONG_PROXY_ACCESS_LOG: /dev/stdout
       KONG_ADMIN_ACCESS_LOG: /dev/stdout
       KONG_PROXY_ERROR_LOG: /dev/stderr
@@ -19,8 +24,6 @@ services:
     ports:
       - "8080:8000"
       - "127.0.0.1:8006:8001"
-    volumes:
-      - ./gateway/kong.yml:/kong/declarative/kong.yml:ro
     depends_on:
       web:
         condition: service_healthy
@@ -29,8 +32,6 @@ services:
       ai:
         condition: service_healthy
       knowledge:
-        condition: service_healthy
-      automation:
         condition: service_healthy
       auth:
         condition: service_healthy
@@ -43,14 +44,18 @@ services:
 
   web:
     <<: *service-defaults
-    build: ./web
+    build:
+      context: ./web
+      args:
+        NEXT_PUBLIC_KEYCLOAK_URL: "${NEXT_PUBLIC_KEYCLOAK_URL:-http://localhost:${KEYCLOAK_PORT:-8180}}"
+        NEXT_PUBLIC_KEYCLOAK_REALM: "${NEXT_PUBLIC_KEYCLOAK_REALM:-${KEYCLOAK_REALM:-retedai}}"
+        NEXT_PUBLIC_KEYCLOAK_CLIENT_ID: "${NEXT_PUBLIC_KEYCLOAK_CLIENT_ID:-${KEYCLOAK_CLIENT_ID:-retedai-web}}"
     ports:
       - "3000:3000"
     environment:
       CASE_SERVICE_URL: http://case:8001
       AI_SERVICE_URL: http://ai:8002
       KNOWLEDGE_SERVICE_URL: http://knowledge:8003
-      AUTOMATION_SERVICE_URL: http://automation:8004
       AUTH_SERVICE_URL: http://auth:8005
     depends_on:
       case:
@@ -65,7 +70,10 @@ services:
 
   auth:
     <<: *service-defaults
-    build: ./services/auth
+    # Context is the repository root so that shared/ is reachable from the Dockerfile.
+    build:
+      context: .
+      dockerfile: services/auth/Dockerfile
     ports:
       - "8005:8005"
     environment:
@@ -73,7 +81,7 @@ services:
       KEYCLOAK_URL: ${KEYCLOAK_URL:-http://keycloak:8080}
       KEYCLOAK_REALM: ${KEYCLOAK_REALM:-retedai}
       KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-retedai-web}
-      KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_PORT:-8180}/realms/${KEYCLOAK_REALM:-retedai}
+      KEYCLOAK_ISSUER: "${KEYCLOAK_ISSUER:-http://localhost:${KEYCLOAK_PORT:-8180}/realms/${KEYCLOAK_REALM:-retedai}}"
     depends_on:
       db:
         condition: service_healthy
@@ -85,20 +93,25 @@ services:
 
   case:
     <<: *service-defaults
-    build: ./services/case
+    build:
+      context: .
+      dockerfile: services/case/Dockerfile
     ports:
       - "8001:8001"
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-retedai}:${POSTGRES_PASSWORD:-retedai}@db:5432/${POSTGRES_DB:-retedai}
-      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672/}
       KEYCLOAK_URL: ${KEYCLOAK_URL:-http://keycloak:8080}
       KEYCLOAK_REALM: ${KEYCLOAK_REALM:-retedai}
       KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-retedai-web}
-      KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_PORT:-8180}/realms/${KEYCLOAK_REALM:-retedai}
+      KEYCLOAK_ISSUER: "${KEYCLOAK_ISSUER:-http://localhost:${KEYCLOAK_PORT:-8180}/realms/${KEYCLOAK_REALM:-retedai}}"
+      # Mirrors resolved cases into the knowledge base (SCRUM-78). No depends_on for
+      # knowledge on purpose: a failed sync stays pending and is retried, so the Case
+      # service must start and resolve cases whether or not knowledge is up.
+      KNOWLEDGE_SERVICE_URL: "${KNOWLEDGE_SERVICE_URL:-http://knowledge:8003}"
+      KEYCLOAK_SYNC_CLIENT_ID: ${KEYCLOAK_SYNC_CLIENT_ID:-retedai-case-sync}
+      KEYCLOAK_SYNC_CLIENT_SECRET: ${KEYCLOAK_SYNC_CLIENT_SECRET:-retedai-case-sync-dev-secret}
     depends_on:
       db:
-        condition: service_healthy
-      rabbitmq:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
@@ -108,17 +121,19 @@ services:
 
   ai:
     <<: *service-defaults
-    build: ./services/ai
+    build:
+      context: .
+      dockerfile: services/ai/Dockerfile
     ports:
       - "8002:8002"
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-retedai}:${POSTGRES_PASSWORD:-retedai}@db:5432/${POSTGRES_DB:-retedai}
-      CASE_SERVICE_URL: http://case:8001
-      KNOWLEDGE_SERVICE_URL: http://knowledge:8003
+      CASE_SERVICE_URL: "${CASE_SERVICE_URL:-http://case:8001}"
+      KNOWLEDGE_SERVICE_URL: "${KNOWLEDGE_SERVICE_URL:-http://knowledge:8003}"
       KEYCLOAK_URL: ${KEYCLOAK_URL:-http://keycloak:8080}
       KEYCLOAK_REALM: ${KEYCLOAK_REALM:-retedai}
       KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-retedai-web}
-      KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_PORT:-8180}/realms/${KEYCLOAK_REALM:-retedai}
+      KEYCLOAK_ISSUER: "${KEYCLOAK_ISSUER:-http://localhost:${KEYCLOAK_PORT:-8180}/realms/${KEYCLOAK_REALM:-retedai}}"
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-4-5}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -136,7 +151,9 @@ services:
 
   knowledge:
     <<: *service-defaults
-    build: ./services/knowledge
+    build:
+      context: .
+      dockerfile: services/knowledge/Dockerfile
     ports:
       - "8003:8003"
     environment:
@@ -144,29 +161,23 @@ services:
       KEYCLOAK_URL: ${KEYCLOAK_URL:-http://keycloak:8080}
       KEYCLOAK_REALM: ${KEYCLOAK_REALM:-retedai}
       KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-retedai-web}
-      KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_PORT:-8180}/realms/${KEYCLOAK_REALM:-retedai}
+      # The Case service imports resolved cases as itself, so its client id is accepted
+      # here as well as the web app's (SCRUM-78). Tokens must still carry
+      # KEYCLOAK_CLIENT_ID in aud, so this does not widen who may call.
+      KEYCLOAK_ALLOWED_CLIENTS: >-
+        ${KEYCLOAK_ALLOWED_CLIENTS:-${KEYCLOAK_CLIENT_ID:-retedai-web},${KEYCLOAK_SYNC_CLIENT_ID:-retedai-case-sync}}
+      KEYCLOAK_ISSUER: "${KEYCLOAK_ISSUER:-http://localhost:${KEYCLOAK_PORT:-8180}/realms/${KEYCLOAK_REALM:-retedai}}"
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      CASE_SERVICE_URL: "${CASE_SERVICE_URL:-http://case:8001}"
+      KNOWLEDGE_CACHE_URL: ${KNOWLEDGE_CACHE_URL:-redis://valkey:6379/0}
+      KNOWLEDGE_CACHE_TTL_SECONDS: ${KNOWLEDGE_CACHE_TTL_SECONDS:-300}
     depends_on:
       db:
+        condition: service_healthy
+      valkey:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/health')"]
-      interval: 10s
-      timeout: 3s
-      retries: 5
-
-  automation:
-    <<: *service-defaults
-    build: ./services/automation
-    ports:
-      - "8004:8004"
-    environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-retedai}:${POSTGRES_PASSWORD:-retedai}@db:5432/${POSTGRES_DB:-retedai}
-      ENABLE_AUTOMATION_EXECUTION: ${ENABLE_AUTOMATION_EXECUTION:-false}
-    depends_on:
-      db:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8004/health')"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -203,6 +214,19 @@ services:
       start_period: 30s
     restart: unless-stopped
 
+  # Shared cache of ranked knowledge search results for a case (SCRUM-83). Nothing is
+  # persisted: a restart empties it, so no entry outlives the rules it was written under.
+  # Bounded memory with LRU eviction, so a busy cache drops old entries instead of growing.
+  valkey:
+    image: valkey/valkey:8.1-alpine
+    command: ["valkey-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
   db:
     image: pgvector/pgvector:pg16
     environment:
@@ -221,17 +245,6 @@ services:
       retries: 5
     restart: unless-stopped
 
-  rabbitmq:
-    image: rabbitmq:3.13-management-alpine
-    ports:
-      - "5672:5672"
-      - "15672:15672"
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    restart: unless-stopped
 
 volumes:
   postgres-data:

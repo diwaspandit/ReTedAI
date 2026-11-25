@@ -7,13 +7,16 @@ AC2  A case cannot be created when a required field is missing or invalid.
 AC3  Creating a case generates a unique case ID.
 AC4  The case is stored and can be retrieved afterwards.
 AC5  A confirmation is displayed after a successful create. Covered in
-     web/__tests__/create-case.test.tsx, not here: it is form behaviour.
+     web/tests/create-case.test.tsx, not here: it is form behaviour.
 """
 
 from datetime import datetime
 from uuid import UUID
 
 import pytest
+from fastapi.testclient import TestClient
+
+from app import main
 
 
 def errors_for(response, field: str) -> list:
@@ -161,17 +164,20 @@ def test_ac4_unknown_case_returns_404(client):
 # --- Authorization and events (required by CLAUDE.md) ---
 
 
-def test_creator_is_recorded_in_case_history(client, valid_payload):
-    body = client.post("/cases", json=valid_payload, headers={"x-user-id": "diwas"}).json()
-
-    assert body["actions"][0]["action"] == "case.created"
-    assert body["actions"][0]["actor"] == "diwas"
-
-
-def test_creator_defaults_to_local_user_without_a_header(client, valid_payload):
+def test_creator_is_the_authenticated_user(client, valid_payload):
     body = client.post("/cases", json=valid_payload).json()
 
-    assert body["actions"][0]["actor"] == "local-user"
+    assert body["actions"][0]["action"] == "case.created"
+    assert body["actions"][0]["actor"] == "analyst-user"
+
+
+def test_create_case_requires_authentication(repo, events, valid_payload):
+    with TestClient(main.app) as anonymous_client:
+        response = anonymous_client.post("/cases", json=valid_payload)
+
+    assert response.status_code == 401
+    assert repo.list() == []
+    assert events == []
 
 
 def test_case_created_event_is_emitted_once(client, events, valid_payload):

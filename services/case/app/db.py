@@ -7,16 +7,12 @@ from pydantic import BaseModel
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
-from .auth import CurrentUser
-from .models import Action, Case, Engineer
+from shared.auth import CurrentUser
+
+from . import engineer_directory
+from .engineer_directory import EngineerDirectoryUnavailable
+from .models import Action, Case, Engineer, KnowledgeSyncState
 from .schemas import ApproveCaseRequest, CreateCaseRequest
-
-
-AVAILABLE_ENGINEERS = [
-    Engineer(id="maya-chen", name="Maya Chen", role="Platform engineer"),
-    Engineer(id="noah-williams", name="Noah Williams", role="Systems engineer"),
-    Engineer(id="sofia-patel", name="Sofia Patel", role="Application engineer"),
-]
 
 
 class CaseRepository:
@@ -33,20 +29,25 @@ class CaseRepository:
             )
         return self._pool
 
-    def _case_from_row(self, row: dict, actions: list[dict]) -> Case:
+    def _case_from_row(self, row: dict, actions: list[dict], sync: dict | None = None) -> Case:
         return Case(
+            knowledge_sync=(
+                KnowledgeSyncState(
+                    operation=sync["operation"], status=sync["status"], attempts=sync["attempts"]
+                )
+                if sync is not None
+                else None
+            ),
             id=str(row["id"]),
             title=row["title"],
             description=row["description"],
             priority=row["priority"],
             status=row["status"],
             diagnosis=row["diagnosis"],
+            resolution=row.get("resolution"),
             assigned_to=row.get("assigned_to"),
             assigned_at=row.get("assigned_at"),
-            assigned_engineer=next(
-                (engineer for engineer in AVAILABLE_ENGINEERS
-                 if engineer.id == row.get("assigned_to")), None
-            ),
+            assigned_engineer=self._assigned_engineer(row.get("assigned_to")),
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             actions=[
@@ -75,7 +76,8 @@ class CaseRepository:
             params.append(priority)
 
         query = """
-            SELECT id, title, description, priority, status, diagnosis, assigned_to, assigned_at, created_at, updated_at
+            SELECT id, title, description, priority, status, diagnosis, resolution,
+                   assigned_to, assigned_at, created_at, updated_at
             FROM case_svc.cases
         """
         if conditions:
@@ -91,11 +93,26 @@ class CaseRepository:
                 ORDER BY created_at ASC
                 """
             ).fetchall()
+            # The newest sync per case, so a list can show which cases are still
+            # waiting on the knowledge base (SCRUM-78).
+            syncs = connection.execute(
+                """
+                SELECT DISTINCT ON (case_id) case_id, operation, status, attempts
+                FROM case_svc.knowledge_syncs
+                ORDER BY case_id, created_at DESC
+                """
+            ).fetchall()
 
         actions_by_case: dict[UUID, list[dict]] = {}
         for action in actions:
             actions_by_case.setdefault(action["case_id"], []).append(action)
-        return [self._case_from_row(row, actions_by_case.get(row["id"], [])) for row in rows]
+        sync_by_case = {sync["case_id"]: sync for sync in syncs}
+        return [
+            self._case_from_row(
+                row, actions_by_case.get(row["id"], []), sync_by_case.get(row["id"])
+            )
+            for row in rows
+        ]
 
     def get(self, case_id: str) -> Case | None:
         try:
@@ -106,7 +123,8 @@ class CaseRepository:
         with self._get_pool().connection() as connection:
             row = connection.execute(
                 """
-                SELECT id, title, description, priority, status, diagnosis, assigned_to, assigned_at, created_at, updated_at
+                SELECT id, title, description, priority, status, diagnosis, resolution,
+                   assigned_to, assigned_at, created_at, updated_at
                 FROM case_svc.cases
                 WHERE id = %s
                 """,
@@ -123,11 +141,38 @@ class CaseRepository:
                 """,
                 (parsed_case_id,),
             ).fetchall()
+            sync = connection.execute(
+                """
+                SELECT operation, status, attempts
+                FROM case_svc.knowledge_syncs
+                WHERE case_id = %s
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (parsed_case_id,),
+            ).fetchone()
 
-        return self._case_from_row(row, actions)
+        return self._case_from_row(row, actions, sync)
 
     def engineers(self) -> list[Engineer]:
-        return AVAILABLE_ENGINEERS.copy()
+        """The members of the Keycloak assignee group (see engineer_directory.py)."""
+        return engineer_directory.list_engineers()
+
+    def _assigned_engineer(self, assignee_id: str | None) -> Engineer | None:
+        """Who a case is assigned to, as Keycloak currently describes them.
+
+        A case keeps showing its assignee, by the stored id, when that person has since
+        left the group or when Keycloak cannot be reached, rather than looking unassigned.
+        """
+        if not assignee_id:
+            return None
+        try:
+            engineer = engineer_directory.find_engineer(assignee_id)
+        except EngineerDirectoryUnavailable:
+            engineer = None
+        return engineer or Engineer(
+            id=assignee_id, name=assignee_id, role=engineer_directory.ENGINEER_ROLE
+        )
 
     def create(self, payload: CreateCaseRequest, user: CurrentUser) -> Case:
         case_id = uuid4()
