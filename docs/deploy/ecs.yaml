@@ -1,0 +1,327 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: ReTedAI ECS cluster and application services on Fargate.
+
+Parameters:
+  ApplicationSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+  TaskSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+  CloudMapNamespaceId:
+    Type: String
+
+  CloudMapNamespaceName:
+    Type: String
+    Default: retedai.local
+  VpcResolverAddress:
+    Type: String
+    Description: VPC DNS resolver address for Kong.
+  KongTrustedProxyCidrs:
+    Type: String
+    MinLength: 1
+    AllowedPattern: '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}/(?:[1-9]|[12][0-9]|3[0-2])(?:,(?:[0-9]{1,3}\.){3}[0-9]{1,3}/(?:[1-9]|[12][0-9]|3[0-2]))*$'
+    Description: Comma-separated ALB subnet IPv4 CIDRs only; never trust the whole VPC or internet.
+  KongTargetGroupArn:
+    Type: String
+    MinLength: 1
+    AllowedPattern: '^arn:[^:]+:elasticloadbalancing:[^:]+:[0-9]{12}:targetgroup/.+$'
+    ConstraintDescription: Must be an Elastic Load Balancing target group ARN.
+    Description: >-
+      ARN of the IP target group created by the retedai-alb stack. Only the
+      Kong ECS service is attached to this target group.
+  KongImage:
+    Type: String
+    Description: ECR image URI for kong.
+  WebImage:
+    Type: String
+    Description: ECR image URI for web.
+  AuthImage:
+    Type: String
+    Description: ECR image URI for auth.
+  AiImage:
+    Type: String
+    Description: ECR image URI for ai.
+  KnowledgeImage:
+    Type: String
+    Description: ECR image URI for knowledge.
+  AuthDatabaseUrlSecretArn:
+    Type: String
+    Description: ARN of the auth database URL secret from the RDS stack.
+  AiDatabaseUrlSecretArn:
+    Type: String
+    Description: ARN of the ai database URL secret from the RDS stack.
+  KnowledgeDatabaseUrlSecretArn:
+    Type: String
+    Description: ARN of the knowledge database URL secret from the RDS stack.
+  OpenAiApiKeySecretArn:
+    Type: String
+    Default: ''
+    Description: Optional Secrets Manager ARN for OPENAI_API_KEY.
+  AnthropicApiKeySecretArn:
+    Type: String
+    Default: ''
+    Description: Optional Secrets Manager ARN for ANTHROPIC_API_KEY.
+  KnowledgeCacheUrlSecretArn:
+    Type: String
+    Default: ''
+    Description: Optional Secrets Manager ARN for KNOWLEDGE_CACHE_URL.
+  CaseImage:
+    Type: String
+    Description: ECR image URI for the Case service.
+  CaseDatabaseUrlSecretArn:
+    Type: String
+    Description: ARN of the Case database URL secret from the RDS stack.
+  KeycloakUrl:
+    Type: String
+    Description: Reachable Keycloak base URL used by backends to fetch signing keys.
+  KeycloakIssuer:
+    Type: String
+    Description: Exact public token iss value, including scheme and /realms/<realm>.
+  KeycloakRealm:
+    Type: String
+    Default: retedai
+  KeycloakClientId:
+    Type: String
+    Default: retedai-web
+  KeycloakImage:
+    Type: String
+    Description: Versioned production image built from db/keycloak/production; use a tag or digest.
+  KeycloakHostname:
+    Type: String
+    Default: https://retedai.diwaspandit.com.np
+    AllowedPattern: '^https://[A-Za-z0-9.-]+$'
+    Description: Public HTTPS origin without a trailing slash or realm path.
+  KeycloakDatabaseSecretArn:
+    Type: String
+    MinLength: 1
+    Description: KeycloakDatabaseSecretArn output from the SCRUM-71 RDS stack.
+  ExistingKeycloakBootstrapAdminSecretArn:
+    Type: String
+    Default: ''
+    Description: Retained bootstrap secret ARN for stack recreation; blank creates a retained secret.
+  ExistingKeycloakAnalystSecretArn:
+    Type: String
+    Default: ''
+    Description: Retained analyst credential secret ARN for stack recreation.
+  ExistingKeycloakApproverSecretArn:
+    Type: String
+    Default: ''
+    Description: Retained approver credential secret ARN for stack recreation.
+  ExistingKeycloakAdminSecretArn:
+    Type: String
+    Default: ''
+    Description: Retained application admin credential secret ARN for stack recreation.
+  ExistingKeycloakCaseSyncSecretArn:
+    Type: String
+    Default: ''
+    Description: Retained retedai-case-sync client credential secret ARN for stack recreation.
+
+Resources:
+  Cluster:
+    Type: AWS::ECS::Cluster
+
+  KeycloakStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ecs-keycloak.yaml
+      Parameters:
+        ClusterName: !Ref Cluster
+        ApplicationSubnetIds: !Join [',', !Ref ApplicationSubnetIds]
+        TaskSecurityGroupId: !Ref TaskSecurityGroupId
+        CloudMapNamespaceId: !Ref CloudMapNamespaceId
+        CloudMapNamespaceName: !Ref CloudMapNamespaceName
+        Image: !Ref KeycloakImage
+        Hostname: !Ref KeycloakHostname
+        DatabaseSecretArn: !Ref KeycloakDatabaseSecretArn
+        ExistingBootstrapAdminSecretArn: !Ref ExistingKeycloakBootstrapAdminSecretArn
+        ExistingAnalystSecretArn: !Ref ExistingKeycloakAnalystSecretArn
+        ExistingApproverSecretArn: !Ref ExistingKeycloakApproverSecretArn
+        ExistingAdminSecretArn: !Ref ExistingKeycloakAdminSecretArn
+        ExistingCaseSyncSecretArn: !Ref ExistingKeycloakCaseSyncSecretArn
+
+  KongStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ecs-service.yaml
+      Parameters:
+        ClusterName: !Ref Cluster
+        ApplicationSubnetIds: !Join [',', !Ref ApplicationSubnetIds]
+        TaskSecurityGroupId: !Ref TaskSecurityGroupId
+        CloudMapNamespaceId: !Ref CloudMapNamespaceId
+        ServiceName: kong
+        Image: !Ref KongImage
+        ContainerPort: '8000'
+        Cpu: '256'
+        Memory: '512'
+        CloudMapNamespaceName: !Ref CloudMapNamespaceName
+        VpcResolverAddress: !Ref VpcResolverAddress
+        KongTrustedProxyCidrs: !Ref KongTrustedProxyCidrs
+        KeycloakPublicUrl: !Ref KeycloakHostname
+        TargetGroupArn: !Ref KongTargetGroupArn
+        HealthCheckGracePeriodSeconds: '120'
+        AutoScalingMinCapacity: '1'
+        AutoScalingMaxCapacity: '3'
+        AutoScalingCpuTarget: '55'
+        AutoScalingScaleOutCooldown: '30'
+        AutoScalingScaleInCooldown: '180'
+
+  WebStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ecs-service.yaml
+      Parameters:
+        ClusterName: !Ref Cluster
+        ApplicationSubnetIds: !Join [',', !Ref ApplicationSubnetIds]
+        TaskSecurityGroupId: !Ref TaskSecurityGroupId
+        CloudMapNamespaceId: !Ref CloudMapNamespaceId
+        ServiceName: web
+        Image: !Ref WebImage
+        ContainerPort: '3000'
+        Cpu: '512'
+        Memory: '1024'
+        CloudMapNamespaceName: !Ref CloudMapNamespaceName
+        AutoScalingMinCapacity: '1'
+        AutoScalingMaxCapacity: '4'
+        AutoScalingCpuTarget: '65'
+        AutoScalingScaleOutCooldown: '30'
+        AutoScalingScaleInCooldown: '120'
+
+  AuthStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ecs-service.yaml
+      Parameters:
+        ClusterName: !Ref Cluster
+        ApplicationSubnetIds: !Join [',', !Ref ApplicationSubnetIds]
+        TaskSecurityGroupId: !Ref TaskSecurityGroupId
+        CloudMapNamespaceId: !Ref CloudMapNamespaceId
+        ServiceName: auth
+        Image: !Ref AuthImage
+        ContainerPort: '8005'
+        Cpu: '256'
+        Memory: '512'
+        KeycloakUrl: !Ref KeycloakUrl
+        KeycloakIssuer: !Ref KeycloakIssuer
+        KeycloakRealm: !Ref KeycloakRealm
+        KeycloakClientId: !Ref KeycloakClientId
+        DatabaseUrlSecretArn: !Ref AuthDatabaseUrlSecretArn
+        AutoScalingMinCapacity: '1'
+        AutoScalingMaxCapacity: '3'
+        AutoScalingCpuTarget: '60'
+        AutoScalingScaleOutCooldown: '30'
+        AutoScalingScaleInCooldown: '180'
+
+  CaseStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ecs-service.yaml
+      Parameters:
+        ClusterName: !Ref Cluster
+        ApplicationSubnetIds: !Join [',', !Ref ApplicationSubnetIds]
+        TaskSecurityGroupId: !Ref TaskSecurityGroupId
+        CloudMapNamespaceId: !Ref CloudMapNamespaceId
+        ServiceName: case
+        Image: !Ref CaseImage
+        ContainerPort: '8001'
+        Cpu: '256'
+        Memory: '512'
+        CloudMapNamespaceName: !Ref CloudMapNamespaceName
+        KeycloakUrl: !Ref KeycloakUrl
+        KeycloakIssuer: !Ref KeycloakIssuer
+        KeycloakRealm: !Ref KeycloakRealm
+        KeycloakClientId: !Ref KeycloakClientId
+        DatabaseUrlSecretArn: !Ref CaseDatabaseUrlSecretArn
+        CaseSyncClientSecretArn: !GetAtt KeycloakStack.Outputs.CaseSyncSecretArn
+        AutoScalingMinCapacity: '1'
+        AutoScalingMaxCapacity: '3'
+        AutoScalingCpuTarget: '65'
+        AutoScalingScaleOutCooldown: '60'
+        AutoScalingScaleInCooldown: '180'
+
+  AiStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ecs-service.yaml
+      Parameters:
+        ClusterName: !Ref Cluster
+        ApplicationSubnetIds: !Join [',', !Ref ApplicationSubnetIds]
+        TaskSecurityGroupId: !Ref TaskSecurityGroupId
+        CloudMapNamespaceId: !Ref CloudMapNamespaceId
+        ServiceName: ai
+        Image: !Ref AiImage
+        ContainerPort: '8002'
+        Cpu: '1024'
+        Memory: '2048'
+        CloudMapNamespaceName: !Ref CloudMapNamespaceName
+        KeycloakUrl: !Ref KeycloakUrl
+        KeycloakIssuer: !Ref KeycloakIssuer
+        KeycloakRealm: !Ref KeycloakRealm
+        KeycloakClientId: !Ref KeycloakClientId
+        DatabaseUrlSecretArn: !Ref AiDatabaseUrlSecretArn
+        OpenAiApiKeySecretArn: !Ref OpenAiApiKeySecretArn
+        AnthropicApiKeySecretArn: !Ref AnthropicApiKeySecretArn
+        AutoScalingMinCapacity: '1'
+        AutoScalingMaxCapacity: '2'
+        AutoScalingCpuTarget: '45'
+        AutoScalingScaleOutCooldown: '120'
+        AutoScalingScaleInCooldown: '300'
+
+  KnowledgeStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ecs-service.yaml
+      Parameters:
+        ClusterName: !Ref Cluster
+        ApplicationSubnetIds: !Join [',', !Ref ApplicationSubnetIds]
+        TaskSecurityGroupId: !Ref TaskSecurityGroupId
+        CloudMapNamespaceId: !Ref CloudMapNamespaceId
+        ServiceName: knowledge
+        Image: !Ref KnowledgeImage
+        ContainerPort: '8003'
+        Cpu: '512'
+        Memory: '1024'
+        CloudMapNamespaceName: !Ref CloudMapNamespaceName
+        KeycloakUrl: !Ref KeycloakUrl
+        KeycloakIssuer: !Ref KeycloakIssuer
+        KeycloakRealm: !Ref KeycloakRealm
+        KeycloakClientId: !Ref KeycloakClientId
+        DatabaseUrlSecretArn: !Ref KnowledgeDatabaseUrlSecretArn
+        OpenAiApiKeySecretArn: !Ref OpenAiApiKeySecretArn
+        KnowledgeCacheUrlSecretArn: !Ref KnowledgeCacheUrlSecretArn
+        AutoScalingMinCapacity: '1'
+        AutoScalingMaxCapacity: '3'
+        AutoScalingCpuTarget: '50'
+        AutoScalingScaleOutCooldown: '60'
+        AutoScalingScaleInCooldown: '240'
+
+Outputs:
+  ClusterName:
+    Value: !Ref Cluster
+  KongServiceName:
+    Value: !GetAtt KongStack.Outputs.ServiceName
+  KongTargetGroupArn:
+    Description: Target group attached exclusively to the Kong ECS service.
+    Value: !Ref KongTargetGroupArn
+  WebServiceName:
+    Value: !GetAtt WebStack.Outputs.ServiceName
+  AuthServiceName:
+    Value: !GetAtt AuthStack.Outputs.ServiceName
+  CaseServiceName:
+    Value: !GetAtt CaseStack.Outputs.ServiceName
+  AiServiceName:
+    Value: !GetAtt AiStack.Outputs.ServiceName
+  KnowledgeServiceName:
+    Value: !GetAtt KnowledgeStack.Outputs.ServiceName
+  KeycloakServiceName:
+    Value: !GetAtt KeycloakStack.Outputs.ServiceName
+  KeycloakBootstrapAdminSecretArn:
+    Value: !GetAtt KeycloakStack.Outputs.BootstrapAdminSecretArn
+  KeycloakInternalUrl:
+    Value: !Sub 'http://keycloak.${CloudMapNamespaceName}:8080'
+  KeycloakAnalystSecretArn:
+    Value: !GetAtt KeycloakStack.Outputs.AnalystSecretArn
+  KeycloakApproverSecretArn:
+    Value: !GetAtt KeycloakStack.Outputs.ApproverSecretArn
+  KeycloakAdminSecretArn:
+    Value: !GetAtt KeycloakStack.Outputs.AdminSecretArn
+  KeycloakCaseSyncSecretArn:
+    Value: !GetAtt KeycloakStack.Outputs.CaseSyncSecretArn

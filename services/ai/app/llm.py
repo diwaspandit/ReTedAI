@@ -1,6 +1,18 @@
 import os
 
 import httpx
+from openai import AsyncOpenAI, OpenAIError
+from pydantic import ValidationError
+
+from .prompts import SYSTEM_PROMPT
+from .schemas import AnalysisResult
+
+OPENAI_TIMEOUT_SECONDS = 50
+OPENAI_MAX_RETRIES = 0
+
+
+class AnalysisProviderError(Exception):
+    pass
 
 
 async def call_llm(prompt: str) -> str:
@@ -37,3 +49,31 @@ async def call_llm(prompt: str) -> str:
             return response.json()["choices"][0]["message"]["content"]
 
     return "Local fallback: review the matched runbooks, verify recent changes, and collect service metrics before approving remediation."
+
+
+async def call_openai_analysis(prompt: str) -> tuple[AnalysisResult, str]:
+    """Return a validated analysis and the name of the model that produced it."""
+    api_key = os.getenv("OPENAI_API_KEY")
+    if not api_key:
+        raise AnalysisProviderError("OPENAI_API_KEY is not configured")
+
+    model = os.getenv("OPENAI_MODEL", "gpt-5-mini")
+    try:
+        async with AsyncOpenAI(
+            api_key=api_key,
+            timeout=OPENAI_TIMEOUT_SECONDS,
+            max_retries=OPENAI_MAX_RETRIES,
+        ) as client:
+            response = await client.responses.parse(
+                model=model,
+                instructions=SYSTEM_PROMPT,
+                input=prompt,
+                text_format=AnalysisResult,
+                reasoning={"effort": "low"},
+            )
+    except (OpenAIError, ValidationError) as error:
+        raise AnalysisProviderError(str(error)) from error
+
+    if response.output_parsed is None:
+        raise AnalysisProviderError("OpenAI returned no analysis")
+    return response.output_parsed, model

@@ -1,0 +1,318 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Production Keycloak on Fargate with one instance and the SCRUM-71 database.
+
+Parameters:
+  ClusterName:
+    Type: String
+  ApplicationSubnetIds:
+    Type: CommaDelimitedList
+  TaskSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+  CloudMapNamespaceId:
+    Type: String
+  CloudMapNamespaceName:
+    Type: String
+  Image:
+    Type: String
+  Hostname:
+    Type: String
+    AllowedPattern: '^https://[A-Za-z0-9.-]+$'
+    Description: Public HTTPS origin served by the existing ALB and Kong.
+  DatabaseSecretArn:
+    Type: String
+    MinLength: 1
+    Description: SCRUM-71 secret containing url, username, and password JSON keys.
+  ExistingBootstrapAdminSecretArn:
+    Type: String
+    Default: ''
+    Description: Optional retained secret ARN with username/password JSON keys; blank creates one.
+  ExistingAnalystSecretArn:
+    Type: String
+    Default: ''
+    Description: Optional retained analyst credential secret ARN; blank generates one.
+  ExistingApproverSecretArn:
+    Type: String
+    Default: ''
+    Description: Optional retained approver credential secret ARN; blank generates one.
+  ExistingAdminSecretArn:
+    Type: String
+    Default: ''
+    Description: Optional retained application admin credential secret ARN; blank generates one.
+  ExistingCaseSyncSecretArn:
+    Type: String
+    Default: ''
+    Description: Optional retained retedai-case-sync secret ARN with clientId/secret JSON keys.
+
+Conditions:
+  CreateBootstrapAdminSecret: !Equals [!Ref ExistingBootstrapAdminSecretArn, '']
+  CreateAnalystSecret: !Equals [!Ref ExistingAnalystSecretArn, '']
+  CreateApproverSecret: !Equals [!Ref ExistingApproverSecretArn, '']
+  CreateAdminSecret: !Equals [!Ref ExistingAdminSecretArn, '']
+  CreateCaseSyncSecret: !Equals [!Ref ExistingCaseSyncSecretArn, '']
+
+Resources:
+  BootstrapAdminSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: CreateBootstrapAdminSecret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Temporary Keycloak master-realm bootstrap administrator.
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"bootstrap-admin"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  AnalystSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: CreateAnalystSecret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Production retedai realm analyst credentials.
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"analyst"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  ApproverSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: CreateApproverSecret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Production retedai realm approver credentials.
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"approver"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  AdminSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: CreateAdminSecret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Production retedai realm application admin credentials (not the master-realm bootstrap).
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"admin"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  CaseSyncSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: CreateCaseSyncSecret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Production retedai-case-sync client credentials for SCRUM-78.
+      GenerateSecretString:
+        SecretStringTemplate: '{"clientId":"retedai-case-sync"}'
+        GenerateStringKey: secret
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: ReadKeycloakSecrets
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - !Ref DatabaseSecretArn
+                  - !If [CreateBootstrapAdminSecret, !Ref BootstrapAdminSecret, !Ref ExistingBootstrapAdminSecretArn]
+                  - !If [CreateAnalystSecret, !Ref AnalystSecret, !Ref ExistingAnalystSecretArn]
+                  - !If [CreateApproverSecret, !Ref ApproverSecret, !Ref ExistingApproverSecretArn]
+                  - !If [CreateAdminSecret, !Ref AdminSecret, !Ref ExistingAdminSecretArn]
+                  - !If [CreateCaseSyncSecret, !Ref CaseSyncSecret, !Ref ExistingCaseSyncSecretArn]
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 30
+
+  Discovery:
+    Type: AWS::ServiceDiscovery::Service
+    Properties:
+      Name: keycloak
+      NamespaceId: !Ref CloudMapNamespaceId
+      DnsConfig:
+        RoutingPolicy: MULTIVALUE
+        DnsRecords:
+          - Type: A
+            TTL: 10
+      HealthCheckCustomConfig:
+        FailureThreshold: 1
+
+  Task:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '512'
+      Memory: '2048'
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      ContainerDefinitions:
+        - Name: keycloak
+          Image: !Ref Image
+          Essential: true
+          # Use the production image built from db/keycloak/production only.
+          # Startup import initializes a missing realm; existing realms are skipped.
+          Command: [start, --optimized, --import-realm]
+          PortMappings:
+            - ContainerPort: 8080
+              Protocol: tcp
+          Environment:
+            - Name: KC_DB
+              Value: postgres
+            - Name: KC_DB_POOL_MAX_SIZE
+              Value: '20'
+            - Name: KC_HOSTNAME
+              Value: !Ref Hostname
+            - Name: KC_HOSTNAME_STRICT
+              Value: 'true'
+            - Name: KC_HOSTNAME_BACKCHANNEL_DYNAMIC
+              Value: 'true'
+            # TLS terminates at the ALB; only private tasks can reach port 8080.
+            # Kong must preserve/overwrite trusted X-Forwarded-* headers later.
+            - Name: KC_HTTP_ENABLED
+              Value: 'true'
+            - Name: KC_PROXY_HEADERS
+              Value: xforwarded
+            - Name: KC_HEALTH_ENABLED
+              Value: 'true'
+            # Required for the database connection check in /health/ready.
+            - Name: KC_METRICS_ENABLED
+              Value: 'true'
+            - Name: KC_HTTP_MANAGEMENT_PORT
+              Value: '9000'
+            - Name: KC_CACHE
+              Value: ispn
+            # Keycloak 26.0's DNS_PING stack works with Cloud Map A records too.
+            # Avoid the default UDP multicast discovery, unsupported by the VPC.
+            - Name: KC_CACHE_STACK
+              Value: kubernetes
+            - Name: JAVA_OPTS_APPEND
+              Value: !Sub '-Djgroups.dns.query=keycloak.${CloudMapNamespaceName}'
+          Secrets:
+            - Name: KC_DB_URL
+              ValueFrom: !Sub '${DatabaseSecretArn}:url::'
+            - Name: KC_DB_USERNAME
+              ValueFrom: !Sub '${DatabaseSecretArn}:username::'
+            - Name: KC_DB_PASSWORD
+              ValueFrom: !Sub '${DatabaseSecretArn}:password::'
+            - Name: KC_BOOTSTRAP_ADMIN_USERNAME
+              ValueFrom: !If
+                - CreateBootstrapAdminSecret
+                - !Sub '${BootstrapAdminSecret}:username::'
+                - !Sub '${ExistingBootstrapAdminSecretArn}:username::'
+            - Name: KC_BOOTSTRAP_ADMIN_PASSWORD
+              ValueFrom: !If
+                - CreateBootstrapAdminSecret
+                - !Sub '${BootstrapAdminSecret}:password::'
+                - !Sub '${ExistingBootstrapAdminSecretArn}:password::'
+            - Name: RETEDAI_ANALYST_PASSWORD
+              ValueFrom: !If
+                - CreateAnalystSecret
+                - !Sub '${AnalystSecret}:password::'
+                - !Sub '${ExistingAnalystSecretArn}:password::'
+            - Name: RETEDAI_APPROVER_PASSWORD
+              ValueFrom: !If
+                - CreateApproverSecret
+                - !Sub '${ApproverSecret}:password::'
+                - !Sub '${ExistingApproverSecretArn}:password::'
+            - Name: RETEDAI_ADMIN_PASSWORD
+              ValueFrom: !If
+                - CreateAdminSecret
+                - !Sub '${AdminSecret}:password::'
+                - !Sub '${ExistingAdminSecretArn}:password::'
+            - Name: RETEDAI_CASE_SYNC_CLIENT_SECRET
+              ValueFrom: !If
+                - CreateCaseSyncSecret
+                - !Sub '${CaseSyncSecret}:secret::'
+                - !Sub '${ExistingCaseSyncSecretArn}:secret::'
+          HealthCheck:
+            Command:
+              - CMD-SHELL
+              - >-
+                /bin/bash -ec 'exec 3<>/dev/tcp/127.0.0.1/9000;
+                printf "GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3;
+                read -r status <&3; [[ "$status" == *" 200 "* ]]'
+            Interval: 15
+            Timeout: 5
+            Retries: 5
+            StartPeriod: 120
+          StopTimeout: 120
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: keycloak
+
+  Service:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref ClusterName
+      TaskDefinition: !Ref Task
+      LaunchType: FARGATE
+      # JSON-key secret injection requires Linux Fargate platform 1.4.0 or newer.
+      PlatformVersion: '1.4.0'
+      # Application Auto Scaling owns the count, constrained to one below.
+      # Stop before replacement so even deployments do not run two instances.
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 0
+        MaximumPercent: 100
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: !Ref ApplicationSubnetIds
+          SecurityGroups:
+            - !Ref TaskSecurityGroupId
+      ServiceRegistries:
+        - RegistryArn: !GetAtt Discovery.Arn
+
+  SingleInstanceTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Properties:
+      MinCapacity: 1
+      MaxCapacity: 1
+      ResourceId: !Join ['/', [service, !Ref ClusterName, !GetAtt Service.Name]]
+      RoleARN: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/ecs.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ECSService
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+
+Outputs:
+  ServiceName:
+    Value: !GetAtt Service.Name
+  BootstrapAdminSecretArn:
+    Description: ARN only; retrieve credentials through authorized Secrets Manager access.
+    Value: !If [CreateBootstrapAdminSecret, !Ref BootstrapAdminSecret, !Ref ExistingBootstrapAdminSecretArn]
+  AnalystSecretArn:
+    Value: !If [CreateAnalystSecret, !Ref AnalystSecret, !Ref ExistingAnalystSecretArn]
+  ApproverSecretArn:
+    Value: !If [CreateApproverSecret, !Ref ApproverSecret, !Ref ExistingApproverSecretArn]
+  AdminSecretArn:
+    Value: !If [CreateAdminSecret, !Ref AdminSecret, !Ref ExistingAdminSecretArn]
+  CaseSyncSecretArn:
+    Value: !If [CreateCaseSyncSecret, !Ref CaseSyncSecret, !Ref ExistingCaseSyncSecretArn]

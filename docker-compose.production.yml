@@ -1,0 +1,17 @@
+services:
+  kong:
+    ports: !reset []
+  web:
+    ports: !reset []
+  auth:
+    ports: !reset []
+  case:
+    ports: !reset []
+  ai:
+    ports: !reset []
+  knowledge:
+    ports: !reset []
+  keycloak:
+    ports: !reset []
+  db:
+    ports: !reset []

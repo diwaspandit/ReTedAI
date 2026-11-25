@@ -1,0 +1,26 @@
+# Build context for the Python services is the repository root (they need shared/), so
+# this replaces the four per-service .dockerignore files. Patterns need the **/ prefix to
+# match nested paths: Docker does not apply them recursively on its own.
+#
+# web/ and gateway/ still build from their own directories and keep their own ignore files.
+
+.git
+.gitignore
+.github
+**/__pycache__
+**/.pytest_cache
+**/.venv
+**/*.py[cod]
+**/.env
+**/.env.*
+!**/.env.example
+**/.DS_Store
+**/.ruff_cache
+**/.mypy_cache
+
+# Nothing in the service images reads these.
+docs
+scripts
+web/node_modules
+web/.next
+web/coverage

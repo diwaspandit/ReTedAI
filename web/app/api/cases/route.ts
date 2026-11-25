@@ -1,16 +1,14 @@
-import { getSession, sessionHeaders } from "@/lib/session";
-import { proxyResponse, serviceFetch } from "@/lib/services";
+import { authorizationHeaders, proxyResponse, serviceFetch } from "@/lib/services";
 
-export async function GET() {
-  return proxyResponse(await serviceFetch("case", "/cases"));
+export async function GET(request: Request) {
+  return proxyResponse(await serviceFetch("case", "/cases", { headers: authorizationHeaders(request) }));
 }
 
 export async function POST(request: Request) {
-  const session = await getSession();
   return proxyResponse(
     await serviceFetch("case", "/cases", {
       method: "POST",
-      headers: sessionHeaders(session),
+      headers: authorizationHeaders(request),
       body: await request.text(),
     }),
   );

@@ -1,0 +1,416 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Shared Fargate service, discovery, and logging for ReTedAI.
+
+Parameters:
+  ClusterName:
+    Type: String
+  ApplicationSubnetIds:
+    Type: CommaDelimitedList
+  TaskSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+  CloudMapNamespaceId:
+    Type: String
+  ServiceName:
+    Type: String
+    AllowedValues: [kong, web, auth, case, ai, knowledge]
+  Image:
+    Type: String
+  ContainerPort:
+    Type: Number
+  Cpu:
+    Type: String
+  Memory:
+    Type: String
+  CloudMapNamespaceName:
+    Type: String
+    Default: retedai.local
+  VpcResolverAddress:
+    Type: String
+    Default: ''
+  KongTrustedProxyCidrs:
+    Type: String
+    Default: ''
+    Description: ALB subnet CIDRs trusted for forwarded headers; supplied only to Kong.
+  KeycloakPublicUrl:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^https://[A-Za-z0-9.-]+$'
+    Description: Configured Keycloak HTTPS origin; supplied only to Kong to pin upstream host headers.
+  TargetGroupArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:[^:]+:elasticloadbalancing:[^:]+:[0-9]{12}:targetgroup/.+$'
+    ConstraintDescription: Must be empty or an Elastic Load Balancing target group ARN.
+    Description: Optional ALB target group ARN. The parent stack sets it only for Kong.
+  HealthCheckGracePeriodSeconds:
+    Type: Number
+    Default: 50
+    MinValue: 0
+    MaxValue: 2147483647
+  AutoScalingMinCapacity:
+    Type: Number
+    MinValue: 1
+    MaxValue: 10
+    Description: Minimum number of tasks maintained by Application Auto Scaling.
+  AutoScalingMaxCapacity:
+    Type: Number
+    MinValue: 1
+    MaxValue: 10
+    Description: Maximum number of tasks allowed by Application Auto Scaling.
+  AutoScalingCpuTarget:
+    Type: Number
+    MinValue: 1
+    MaxValue: 100
+    Description: Average ECS service CPU utilization target percentage.
+  AutoScalingScaleOutCooldown:
+    Type: Number
+    MinValue: 0
+    MaxValue: 3600
+    Description: Cooldown period in seconds after a scale-out activity.
+  AutoScalingScaleInCooldown:
+    Type: Number
+    MinValue: 0
+    MaxValue: 3600
+    Description: Cooldown period in seconds after a scale-in activity.
+  KeycloakUrl:
+    Type: String
+    Default: ''
+  KeycloakIssuer:
+    Type: String
+    Default: ''
+  KeycloakRealm:
+    Type: String
+    Default: ''
+  KeycloakClientId:
+    Type: String
+    Default: ''
+  DatabaseUrlSecretArn:
+    Type: String
+    Default: ''
+  OpenAiApiKeySecretArn:
+    Type: String
+    Default: ''
+  AnthropicApiKeySecretArn:
+    Type: String
+    Default: ''
+  KnowledgeCacheUrlSecretArn:
+    Type: String
+    Default: ''
+  CaseSyncClientSecretArn:
+    Type: String
+    Default: ''
+    Description: Keycloak case-sync credential secret ARN; used only by the Case service.
+
+Conditions:
+  IsKong: !Equals [!Ref ServiceName, kong]
+  IsWeb: !Equals [!Ref ServiceName, web]
+  IsAi: !Equals [!Ref ServiceName, ai]
+  IsKnowledge: !Equals [!Ref ServiceName, knowledge]
+  IsCase: !Equals [!Ref ServiceName, case]
+  IsGatewayOrWeb: !Or [!Condition IsKong, !Condition IsWeb]
+  UsesKeycloak: !Not [!Condition IsGatewayOrWeb]
+  CallsCase: !Or [!Condition IsGatewayOrWeb, !Condition IsAi, !Condition IsKnowledge]
+  CallsKnowledge: !Or [!Condition IsGatewayOrWeb, !Condition IsAi, !Condition IsCase]
+  HasDatabaseUrl: !Not [!Equals [!Ref DatabaseUrlSecretArn, '']]
+  HasOpenAiApiKey: !Not [!Equals [!Ref OpenAiApiKeySecretArn, '']]
+  HasAnthropicApiKey: !Not [!Equals [!Ref AnthropicApiKeySecretArn, '']]
+  HasKnowledgeCacheUrl: !Not [!Equals [!Ref KnowledgeCacheUrlSecretArn, '']]
+  HasCaseSyncSecret: !And [!Condition IsCase, !Not [!Equals [!Ref CaseSyncClientSecretArn, '']]]
+  HasSecrets: !Or [!Condition HasDatabaseUrl, !Condition HasOpenAiApiKey, !Condition HasAnthropicApiKey, !Condition HasKnowledgeCacheUrl, !Condition HasCaseSyncSecret]
+  HasTargetGroup: !Not [!Equals [!Ref TargetGroupArn, '']]
+  AttachKongTargetGroup: !And [!Condition IsKong, !Condition HasTargetGroup]
+
+Resources:
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 30
+
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies: !If
+        - HasSecrets
+        - - PolicyName: ReadTaskSecrets
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource:
+                    - !If [HasDatabaseUrl, !Ref DatabaseUrlSecretArn, !Ref 'AWS::NoValue']
+                    - !If [HasOpenAiApiKey, !Ref OpenAiApiKeySecretArn, !Ref 'AWS::NoValue']
+                    - !If [HasAnthropicApiKey, !Ref AnthropicApiKeySecretArn, !Ref 'AWS::NoValue']
+                    - !If [HasKnowledgeCacheUrl, !Ref KnowledgeCacheUrlSecretArn, !Ref 'AWS::NoValue']
+                    - !If [HasCaseSyncSecret, !Ref CaseSyncClientSecretArn, !Ref 'AWS::NoValue']
+        - !Ref AWS::NoValue
+
+  Discovery:
+    Type: AWS::ServiceDiscovery::Service
+    Properties:
+      Name: !Ref ServiceName
+      NamespaceId: !Ref CloudMapNamespaceId
+      DnsConfig:
+        RoutingPolicy: MULTIVALUE
+        DnsRecords:
+          - Type: A
+            TTL: 10
+      HealthCheckCustomConfig:
+        FailureThreshold: 1
+
+  Task:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: !Ref Cpu
+      Memory: !Ref Memory
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      ContainerDefinitions:
+        - Name: !Ref ServiceName
+          Image: !Ref Image
+          Essential: true
+          PortMappings:
+            - ContainerPort: !Ref ContainerPort
+              Protocol: tcp
+            - !If
+              - IsKong
+              - ContainerPort: 8100
+                Protocol: tcp
+              - !Ref AWS::NoValue
+          Environment:
+            - !If
+              - IsWeb
+              - Name: HOSTNAME
+                Value: '0.0.0.0'
+              - !Ref AWS::NoValue
+            - !If
+              - UsesKeycloak
+              - Name: KEYCLOAK_URL
+                Value: !Ref KeycloakUrl
+              - !Ref AWS::NoValue
+            - !If
+              - UsesKeycloak
+              - Name: KEYCLOAK_ISSUER
+                Value: !Ref KeycloakIssuer
+              - !Ref AWS::NoValue
+            - !If
+              - UsesKeycloak
+              - Name: KEYCLOAK_REALM
+                Value: !Ref KeycloakRealm
+              - !Ref AWS::NoValue
+            - !If
+              - UsesKeycloak
+              - Name: KEYCLOAK_CLIENT_ID
+                Value: !Ref KeycloakClientId
+              - !Ref AWS::NoValue
+            - !If
+              - HasCaseSyncSecret
+              - Name: KEYCLOAK_SYNC_CLIENT_ID
+                Value: retedai-case-sync
+              - !Ref AWS::NoValue
+            - !If
+              - IsKnowledge
+              - Name: KEYCLOAK_ALLOWED_CLIENTS
+                Value: !Sub '${KeycloakClientId},retedai-case-sync'
+              - !Ref AWS::NoValue
+            - !If
+              - IsGatewayOrWeb
+              - Name: AUTH_SERVICE_URL
+                Value: !Sub 'http://auth.${CloudMapNamespaceName}:8005'
+              - !Ref AWS::NoValue
+            - !If
+              - CallsCase
+              - Name: CASE_SERVICE_URL
+                Value: !Sub 'http://case.${CloudMapNamespaceName}:8001'
+              - !Ref AWS::NoValue
+            - !If
+              - IsGatewayOrWeb
+              - Name: AI_SERVICE_URL
+                Value: !Sub 'http://ai.${CloudMapNamespaceName}:8002'
+              - !Ref AWS::NoValue
+            - !If
+              - CallsKnowledge
+              - Name: KNOWLEDGE_SERVICE_URL
+                Value: !Sub 'http://knowledge.${CloudMapNamespaceName}:8003'
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: WEB_SERVICE_URL
+                Value: !Sub 'http://web.${CloudMapNamespaceName}:3000'
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KEYCLOAK_SERVICE_URL
+                Value: !Sub 'http://keycloak.${CloudMapNamespaceName}:8080'
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KEYCLOAK_PUBLIC_URL
+                Value: !Ref KeycloakPublicUrl
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_TRUSTED_IPS
+                Value: !Ref KongTrustedProxyCidrs
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_REAL_IP_HEADER
+                Value: X-Forwarded-For
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_REAL_IP_RECURSIVE
+                Value: 'on'
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_DATABASE
+                Value: 'off'
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_ADMIN_LISTEN
+                Value: 'off'
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_STATUS_LISTEN
+                Value: '0.0.0.0:8100'
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_DNS_RESOLVER
+                Value: !Ref VpcResolverAddress
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_DNS_ORDER
+                Value: 'A,CNAME,LAST'
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_PROXY_ACCESS_LOG
+                Value: /dev/stdout
+              - !Ref AWS::NoValue
+            - !If
+              - IsKong
+              - Name: KONG_PROXY_ERROR_LOG
+                Value: /dev/stderr
+              - !Ref AWS::NoValue
+          Secrets: !If
+            - HasSecrets
+            -
+              - !If
+                - HasDatabaseUrl
+                - Name: DATABASE_URL
+                  ValueFrom: !Ref DatabaseUrlSecretArn
+                - !Ref AWS::NoValue
+              - !If
+                - HasOpenAiApiKey
+                - Name: OPENAI_API_KEY
+                  ValueFrom: !Ref OpenAiApiKeySecretArn
+                - !Ref AWS::NoValue
+              - !If
+                - HasAnthropicApiKey
+                - Name: ANTHROPIC_API_KEY
+                  ValueFrom: !Ref AnthropicApiKeySecretArn
+                - !Ref AWS::NoValue
+              - !If
+                - HasKnowledgeCacheUrl
+                - Name: KNOWLEDGE_CACHE_URL
+                  ValueFrom: !Ref KnowledgeCacheUrlSecretArn
+                - !Ref AWS::NoValue
+              - !If
+                - HasCaseSyncSecret
+                - Name: KEYCLOAK_SYNC_CLIENT_SECRET
+                  ValueFrom: !Sub '${CaseSyncClientSecretArn}:secret::'
+                - !Ref AWS::NoValue
+            - !Ref AWS::NoValue
+          HealthCheck:
+            Command: !If
+              - IsKong
+              - [CMD, kong, health]
+              - !If
+                - IsWeb
+                - - CMD
+                  - node
+                  - -e
+                  - !Sub "fetch('http://127.0.0.1:${ContainerPort}').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
+                - - CMD
+                  - python
+                  - -c
+                  - !Sub "import urllib.request; urllib.request.urlopen('http://localhost:${ContainerPort}/health')"
+            Interval: 10
+            Timeout: !If [IsKong, 5, 3]
+            Retries: 5
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  Service:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref ClusterName
+      TaskDefinition: !Ref Task
+      LaunchType: FARGATE
+      PlatformVersion: !If [HasCaseSyncSecret, '1.4.0', !Ref AWS::NoValue]
+      # DesiredCount is intentionally omitted. Application Auto Scaling owns it.
+      HealthCheckGracePeriodSeconds: !Ref HealthCheckGracePeriodSeconds
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+      LoadBalancers: !If
+        - AttachKongTargetGroup
+        - - ContainerName: !Ref ServiceName
+            ContainerPort: !Ref ContainerPort
+            TargetGroupArn: !Ref TargetGroupArn
+        - !Ref AWS::NoValue
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: !Ref ApplicationSubnetIds
+          SecurityGroups:
+            - !Ref TaskSecurityGroupId
+      ServiceRegistries:
+        - RegistryArn: !GetAtt Discovery.Arn
+
+  ScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Properties:
+      MinCapacity: !Ref AutoScalingMinCapacity
+      MaxCapacity: !Ref AutoScalingMaxCapacity
+      ResourceId: !Join ['/', [service, !Ref ClusterName, !GetAtt Service.Name]]
+      RoleARN: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/ecs.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ECSService
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+
+  CpuTargetTrackingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub '${ServiceName}-cpu-target-tracking'
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref ScalableTarget
+      TargetTrackingScalingPolicyConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ECSServiceAverageCPUUtilization
+        ScaleInCooldown: !Ref AutoScalingScaleInCooldown
+        ScaleOutCooldown: !Ref AutoScalingScaleOutCooldown
+        TargetValue: !Ref AutoScalingCpuTarget
+
+Outputs:
+  ServiceName:
+    Value: !GetAtt Service.Name
